@@ -17,8 +17,10 @@ extension Browser: WKWebExtensionWindow {
         guard !controller.extensionContexts.isEmpty else { return }
         let old = before.filter { !$0.isPrivate }
         let next = extensionTabs
-        let removed = old.filter { !next.contains($0) }
-        let inserted = next.filter { !old.contains($0) }
+        let oldIDs = Set(old.map(\.id))
+        let nextIDs = Set(next.map(\.id))
+        let removed = old.filter { !nextIDs.contains($0.id) }
+        let inserted = next.filter { !oldIDs.contains($0.id) }
         for tab in removed { controller.didCloseTab(tab, windowIsClosing: false) }
         for tab in inserted { controller.didOpenTab(tab) }
         if removed.isEmpty, inserted.isEmpty,
@@ -98,9 +100,7 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
         guard ["https", "http"].contains(url.scheme?.lowercased() ?? "") else {
             throw ExtensionFailure("Only web addresses can open in a tab.")
         }
-        let old = Set(browser.tabs.map(\.id))
-        browser.open(url, private: false, behind: !configuration.shouldBeActive)
-        return browser.extensionTabs.first { !old.contains($0.id) }
+        return browser.open(url, private: false, behind: !configuration.shouldBeActive)
     }
 
     func webExtensionController(_ controller: WKWebExtensionController,

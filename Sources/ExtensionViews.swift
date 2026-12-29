@@ -107,10 +107,7 @@ struct ExtensionList: View {
                     .font(.footnote).multilineTextAlignment(.center)
                 HStack(spacing: 24) {
                     Button("Later") { manager.reloadOffered = false }
-                    Button("Reload Tabs") {
-                        manager.reloadOffered = false
-                        manager.reloadPages()
-                    }
+                    Button("Reload Tabs") { manager.reloadPages() }
                     .fontWeight(.semibold)
                 }
                 .buttonStyle(.bordered)

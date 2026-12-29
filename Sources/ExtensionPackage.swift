@@ -200,7 +200,7 @@ enum ExtensionPackage {
             // ZIPFoundation's iterator can end early on an unreadable entry.
             // Require the declared number of entries even if the manifest was first.
             let count = try Self.entryCount(data)
-            guard let archive = try? Archive(data: data, accessMode: .read) else { throw Problem.archive }
+            guard let archive = try? Archive(data: data, accessMode: .read, pathEncoding: nil) else { throw Problem.archive }
             var seen = 0
             for entry in archive {
                 seen += 1

@@ -674,7 +674,8 @@ final class Browser: NSObject, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { gone?.close() }
     }
 
-    func open(_ url: URL, private: Bool, behind: Bool) {
+    @discardableResult
+    func open(_ url: URL, private: Bool, behind: Bool) -> Tab {
         let tab = `private`
             ? Tab(configuration: Web.configuration(private: true), isPrivate: true)
             : Tab()
@@ -691,6 +692,7 @@ final class Browser: NSObject, ObservableObject {
             chrome.unfold(animated: false)
         }
         remember()
+        return tab
     }
 
     // MARK: - the field
@@ -1080,15 +1082,15 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
             completionHandler(nil)
             return
         }
-        let opener = tabs.first { $0.web === webView }
+        let isPrivate = !webView.configuration.websiteDataStore.isPersistent
         // No preview of our own: WebKit shows the page itself above the menu.
         let menu = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
             UIMenu(children: [
                 UIAction(title: String(localized: "Open in New Tab"), image: UIImage(systemName: "plus.square.on.square")) { [weak self] _ in
-                    self?.open(url, private: opener?.isPrivate ?? false, behind: false)
+                    self?.open(url, private: isPrivate, behind: false)
                 },
                 UIAction(title: String(localized: "Open Behind"), image: UIImage(systemName: "square.on.square")) { [weak self] _ in
-                    self?.open(url, private: opener?.isPrivate ?? false, behind: true)
+                    self?.open(url, private: isPrivate, behind: true)
                 },
                 UIAction(title: String(localized: "Copy Link"), image: UIImage(systemName: "link")) { _ in
                     UIPasteboard.general.url = url
@@ -1202,7 +1204,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
             let url = action.request.url
             let isPrivate = !webView.configuration.websiteDataStore.isPersistent
             say(String(localized: "Pop-up blocked"), action: url.map { url in
-                { [weak self] in self?.open(url, private: isPrivate, behind: false) }
+                { [weak self] in _ = self?.open(url, private: isPrivate, behind: false) }
             })
             return nil
         }

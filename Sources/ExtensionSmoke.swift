@@ -49,6 +49,10 @@ enum ExtensionSmoke {
             browser.editing = false
             try await wait { !manager.busy }
             if phase == "install" {
+                let id = "mnjggcdmjocbbbhaepdhchncahnbgone"
+                try check(Crx.id(in: "https://chromewebstore.google.com/detail/sponsorblock/\(id)") == id &&
+                          Crx.id(in: "https://example.com/detail/sponsorblock/\(id)") == nil,
+                          "Chrome listing validation")
                 for name in ["escape.zip", "link.zip", "broken.zip"] {
                     manager.add(file: documents.appendingPathComponent(name))
                     try await wait { !manager.busy }
@@ -74,6 +78,10 @@ enum ExtensionSmoke {
                 try await visit(home, injected: false, "Private page")
                 try check(!manager.canRun && browser.active?.web.configuration.webExtensionController == nil,
                           "Private tab isolated")
+                if let context = manager.controller.extensionContexts.first {
+                    try check(browser.activeTab(for: context) == nil && browser.tabs(for: context).count == 1 &&
+                              !context.hasAccessToPrivateData, "No private tab in extension queries")
+                }
                 if let normal = browser.tabs.first(where: { !$0.isPrivate }) { browser.select(normal) }
                 try await visit(home, injected: true, "Normal tab still active")
                 manager.reloadOffered = false
@@ -83,6 +91,16 @@ enum ExtensionSmoke {
                 guard let entry = manager.entries.first else { throw Failure("Lost extension on relaunch") }
                 try check(entry.enabled && entry.pinned, "Restored preferences")
                 try await visit(home, injected: true, "Restored site grant")
+                let presenter = Present.top()
+                manager.run(entry.id)
+                try await Task.sleep(for: .seconds(4))
+                if let top = Present.top(), top !== presenter {
+                    record("OK Action presented a popup")
+                    top.dismiss(animated: false)
+                } else {
+                    record("Popup unavailable \(manager.message ?? "")")
+                    manager.message = nil
+                }
                 manager.clearSites(for: entry.id)
                 try await wait { !manager.busy }
                 try await visit(home, injected: false, "Revoked access")
@@ -104,6 +122,19 @@ enum ExtensionSmoke {
                         record("Could not parse \(offer.name) \(manager.message ?? "")")
                         manager.message = nil
                     }
+                }
+                record("Checking Chrome Web Store signature and metadata")
+                manager.add(storeLink: "https://chromewebstore.google.com/detail/sponsorblock-for-youtube/mnjggcdmjocbbbhaepdhchncahnbgone")
+                for _ in 0..<1200 {
+                    if !manager.busy { break }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                if let review = manager.pending {
+                    record("Verified Chrome package \(review.entry.name) \(review.entry.version)")
+                    manager.cancelReview()
+                } else {
+                    record("Chrome live check unavailable \(manager.message ?? "")")
+                    manager.message = nil
                 }
                 browser.extensionSheet = true
             }

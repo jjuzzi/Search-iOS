@@ -91,9 +91,11 @@ struct ExtensionEntry: Codable, Identifiable {
     }
 }
 
+@available(iOS 18.4, *)
 struct ExtensionReview: Identifiable {
     let entry: ExtensionEntry
-    let updating: Bool
+    let package: WKWebExtension
+    var updating: Bool { entry.previous != nil }
     var id: UUID { entry.revision.directory }
 }
 
@@ -113,7 +115,7 @@ final class ExtensionManager: NSObject, ObservableObject {
     @Published private(set) var entries: [ExtensionEntry] = []
     @Published private(set) var busy = false
     @Published var message: String?
-    @Published var pending: ExtensionReview?
+    @Published private(set) var pending: ExtensionReview?
     @Published var reloadOffered = false
 
     let catalog = [
@@ -126,10 +128,8 @@ final class ExtensionManager: NSObject, ObservableObject {
     ]
 
     private var loaded: [UUID: WKWebExtensionContext] = [:]
-    private let root = URL.applicationSupportDirectory.appending(path: "WebExtensions", directoryHint: .isDirectory)
+    private let root = Store.folder.appendingPathComponent("WebExtensions", isDirectory: true)
     private var registry: URL { root.appendingPathComponent("installed.json") }
-    private var prepared: WKWebExtension?
-    private var staged: UUID?
     private var startup = false
     private var wakeups: [() -> Void] = []
 
@@ -150,7 +150,8 @@ final class ExtensionManager: NSObject, ObservableObject {
 
     private func discard(_ id: UUID) {
         guard !entries.contains(where: { $0.revision.directory == id || $0.previous?.directory == id }) else { return }
-        try? FileManager.default.removeItem(at: directory(id))
+        let unused = directory(id)
+        Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: unused) }
     }
 
     func start(_ window: Browser) {
@@ -212,7 +213,7 @@ final class ExtensionManager: NSObject, ObservableObject {
 
     func add(file: URL, replacing: UUID? = nil) {
         if let replacing, let old = entries.first(where: { $0.id == replacing }) {
-            guard case .file = old.revision.source else {
+            guard old.revision.source.isLocal else {
                 message = "Install this file separately. Verified installations keep their original source."
                 return
             }
@@ -225,6 +226,10 @@ final class ExtensionManager: NSObject, ObservableObject {
     }
 
     func add(offer: ExtensionOffer) {
+        if let entry = entries.first(where: { $0.revision.source == offer.source }) {
+            message = "\(entry.name) \(entry.version) is already installed."
+            return
+        }
         review { try await ExtensionPackage.stage(source: offer.source, to: $0) }
     }
 
@@ -247,10 +252,10 @@ final class ExtensionManager: NSObject, ObservableObject {
                 let revision = try ExtensionRevision(package, source: source, directory: fresh)
                 let previous = entries.first { entry in
                     if let id { return entry.id == id }
-                    if case .file = source { return false }
+                    if source.isLocal { return false }
                     return entry.revision.source == source
                 }
-                if let previous, case .file = source, previous.name != revision.name {
+                if let previous, source.isLocal, previous.name != revision.name {
                     throw ExtensionFailure("This file belongs to a different extension. Install it separately.")
                 }
                 if let previous, previous.version == revision.version, !source.isLocal {
@@ -259,9 +264,7 @@ final class ExtensionManager: NSObject, ObservableObject {
                 var entry = ExtensionEntry(id: previous?.id ?? UUID(), revision: revision)
                 entry.previous = previous?.revision
                 entry.pinned = previous?.pinned ?? false
-                prepared = package
-                staged = fresh
-                pending = ExtensionReview(entry: entry, updating: previous != nil)
+                pending = ExtensionReview(entry: entry, package: package)
             } catch {
                 discard(fresh)
                 message = error.localizedDescription
@@ -270,14 +273,13 @@ final class ExtensionManager: NSObject, ObservableObject {
     }
 
     func cancelReview() {
-        prepared = nil
+        guard let review = pending else { return }
         pending = nil
-        if let staged { discard(staged) }
-        staged = nil
+        discard(review.id)
     }
 
     func install(access: ExtensionAccess) {
-        guard !busy, let package = prepared, var entry = pending?.entry else { return }
+        guard !busy, let package = pending?.package, var entry = pending?.entry else { return }
         entry.access = access
         commit(entry, package)
         cancelReview()
@@ -295,8 +297,7 @@ final class ExtensionManager: NSObject, ObservableObject {
                 entry.sites = []
                 entry.access = .onTap
                 entry.error = nil
-                prepared = package
-                pending = ExtensionReview(entry: entry, updating: true)
+                pending = ExtensionReview(entry: entry, package: package)
             } catch { message = error.localizedDescription }
         }
     }
@@ -458,7 +459,7 @@ final class ExtensionManager: NSObject, ObservableObject {
         Task {
             defer { busy = false }
             let types = WKWebExtensionController.allExtensionDataTypes
-            let records = await controller.fetchDataRecords(ofTypes: types)
+            let records = await controller.dataRecords(ofTypes: types)
                 .filter { $0.uniqueIdentifier == id.uuidString.lowercased() }
             if !records.isEmpty { await controller.removeData(ofTypes: types, from: records) }
         }
