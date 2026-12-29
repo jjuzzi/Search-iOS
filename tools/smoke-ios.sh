@@ -3,15 +3,31 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-runtime="$(xcrun simctl list devices available -j | python3 -c '
-import json,sys
-devices = json.load(sys.stdin)["devices"]
-print(next(k for k in sorted(devices) if ".iOS-27-" in k
-           and any(d["name"] == "iPhone 18 Pro Max" for d in devices[k])))
-')"
-sim="$(xcrun simctl create SearchSmoke com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max "$runtime")"
+# Use the latest installed Pro Max runtime the selected Xcode supports.
+sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+pair="$(xcrun simctl list devices available -j | python3 -c '
+import json, sys
+def version(s):
+    return tuple(map(int, s.split(".")))
+available = json.load(sys.stdin)["devices"]
+pairs = []
+for runtime, devices in available.items():
+    if ".iOS-" not in runtime:
+        continue
+    v = version(runtime.split(".iOS-")[1].replace("-", "."))
+    if v > version(sys.argv[1]):
+        continue
+    for device in devices:
+        if device["name"].endswith("Pro Max") and device["name"].startswith("iPhone "):
+            pairs.append((v, device["name"], runtime, device["deviceTypeIdentifier"]))
+if not pairs:
+    sys.exit("No compatible iPhone Pro Max simulator runtime installed.")
+print(*max(pairs)[2:])
+' "$sdk")"
+read -r runtime model <<< "$pair"
+sim="$(xcrun simctl create SearchSmoke "$model" "$runtime")"
 trap 'xcrun simctl delete "$sim" || true' EXIT
-echo "Testing iPhone 18 Pro Max on $runtime"
+echo "Testing $model on $runtime"
 xcrun simctl boot "$sim"
 xcodebuild -project Search.xcodeproj -scheme Search -configuration Release \
     -destination "platform=iOS Simulator,id=$sim" \
