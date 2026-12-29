@@ -85,30 +85,32 @@ struct Settings: View {
                     Text("If a site breaks, hold the address to allow ads there.")
                 }
 
-                Section {
-                    Toggle("Sync with iCloud", isOn: $prefs.sync).tint(.green)
-                    if prefs.sync {
-                        Toggle("Pins from the Mac", isOn: Binding(
-                            get: { prefs.syncPins },
-                            set: { sync.syncPins($0) }
-                        )).tint(.green)
-                    }
-                    if prefs.sync, prefs.syncPins, sync.spaces.count > 1 {
-                        Picker("Pins from", selection: Binding(
-                            get: { sync.pinSpace },
-                            set: { sync.choose(space: $0) }
-                        )) {
-                            ForEach(sync.spaces) { Text($0.name).tag($0.id) }
+                if Sync.isSupported {
+                    Section {
+                        Toggle("Sync with iCloud", isOn: $prefs.sync).tint(.green)
+                        if prefs.sync {
+                            Toggle("Pins from the Mac", isOn: Binding(
+                                get: { prefs.syncPins },
+                                set: { sync.syncPins($0) }
+                            )).tint(.green)
                         }
+                        if prefs.sync, prefs.syncPins, sync.spaces.count > 1 {
+                            Picker("Pins from", selection: Binding(
+                                get: { sync.pinSpace },
+                                set: { sync.choose(space: $0) }
+                            )) {
+                                ForEach(sync.spaces) { Text($0.name).tag($0.id) }
+                            }
+                        }
+                        if prefs.sync, let problem = sync.problem {
+                            Text(problem).foregroundStyle(Palette.muted)
+                        }
+                        Button("Delete Search's Data from iCloud", role: .destructive) {
+                            askingErase = true
+                        }
+                    } footer: {
+                        Text("Tabs, pins, bookmarks and settings, end-to-end encrypted in your own iCloud. Never private tabs.")
                     }
-                    if prefs.sync, let problem = sync.problem {
-                        Text(problem).foregroundStyle(Palette.muted)
-                    }
-                    Button("Delete Search's Data from iCloud", role: .destructive) {
-                        askingErase = true
-                    }
-                } footer: {
-                    Text("Tabs, pins, bookmarks and settings, end-to-end encrypted in your own iCloud. Never private tabs.")
                 }
 
                 Section {

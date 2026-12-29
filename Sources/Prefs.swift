@@ -248,7 +248,8 @@ final class Prefs: ObservableObject {
         startOften = store.object(forKey: "start.often") as? Bool ?? true
         engineSuggestions = store.object(forKey: "search.suggest") as? Bool ?? true
         welcomed = store.bool(forKey: "welcomed")
-        sync = store.object(forKey: "sync") as? Bool ?? true
+        let wantsSync = store.object(forKey: "sync") as? Bool ?? true
+        sync = Sync.isSupported && wantsSync
         syncSpace = store.string(forKey: "sync.space")
         syncPins = store.object(forKey: "sync.pins") as? Bool ?? true
         tabCards = store.object(forKey: "tabs.cards") as? Bool ?? true

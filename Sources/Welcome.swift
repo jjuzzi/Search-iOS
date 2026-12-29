@@ -1,6 +1,6 @@
 import SwiftUI
 
-// The first launch: four screens on what can't be seen, the gestures, and
+// The first launch: a few screens on what can't be seen, the gestures, and
 // then never again. Each says one thing, with the pill drawn doing it.
 
 struct Welcome: View {
@@ -23,7 +23,7 @@ struct Welcome: View {
              words: "Swipe a tab left to close it. Hold it to pin it, bookmark it, or move it."),
         Step(id: 3, symbol: "macbook.and.iphone", title: "With your Mac",
              words: "Your open tabs, pins and bookmarks follow you between Search on your iPhone and on your Mac, through your own iCloud. Turn on Sync with iCloud on the Mac too."),
-    ]
+    ].dropLast(Sync.isSupported ? 0 : 1)
 
     var body: some View {
         VStack(spacing: 0) {

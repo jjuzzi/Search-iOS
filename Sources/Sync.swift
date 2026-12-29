@@ -72,6 +72,14 @@ struct SharedSettings: Codable, Equatable {
 final class Sync: NSObject, ObservableObject {
     static let shared = Sync()
 
+    // Personal builds have no access to the publisher's CloudKit container.
+    // Gate both entry points, even if a restored preference requests sync.
+    #if SIDELOAD
+    nonisolated static let isSupported = false
+    #else
+    nonisolated static let isSupported = true
+    #endif
+
     static let containerID = "iCloud.com.officecommun.search"
     static let zoneID = CKRecordZone.ID(zoneName: "Search", ownerName: CKCurrentUserDefaultName)
     /// The Mac's first space, whose pins are the ones there were before spaces.
@@ -123,7 +131,7 @@ final class Sync: NSObject, ObservableObject {
     // MARK: on and off
 
     func start() {
-        guard engine == nil else { return }
+        guard Self.isSupported, engine == nil else { return }
         let database = CKContainer(identifier: Sync.containerID).privateCloudDatabase
         var config = CKSyncEngine.Configuration(database: database, stateSerialization: meta.state, delegate: self)
         config.automaticallySync = true
@@ -155,6 +163,7 @@ final class Sync: NSObject, ObservableObject {
 
     /// Everything Search keeps in iCloud, gone, for every device.
     func erase() {
+        guard Self.isSupported else { return }
         let engine = self.engine ?? CKSyncEngine(CKSyncEngine.Configuration(
             database: CKContainer(identifier: Sync.containerID).privateCloudDatabase,
             stateSerialization: meta.state, delegate: self
