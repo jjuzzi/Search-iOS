@@ -28,7 +28,8 @@ read -r runtime model <<< "$pair"
 sim="$(xcrun simctl create SearchSmoke "$model" "$runtime")"
 trap 'xcrun simctl delete "$sim" || true' EXIT
 echo "Testing $model on $runtime"
-xcrun simctl boot "$sim"
+# Compile before booting. On Intel runners the simulator and the Swift
+# optimizer would otherwise compete for the same limited CPU and memory.
 xcodebuild -project Search.xcodeproj -scheme Search -configuration Release \
     -destination "platform=iOS Simulator,id=$sim" \
     -derivedDataPath "$PWD/build/Simulator" -quiet build
@@ -43,7 +44,7 @@ launch() {
     pid="${result##*: }"
     echo "$result ($state)"
     [[ "$pid" =~ ^[0-9]+$ ]]
-    sleep 10
+    sleep 20
     kill -0 "$pid"
     xcrun simctl io "$sim" screenshot "build/$state.png"
     xcrun simctl terminate "$sim" "$app"
