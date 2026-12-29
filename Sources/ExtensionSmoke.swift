@@ -55,8 +55,10 @@ enum ExtensionSmoke {
         guard try Crx.verifiedZip(file, id: id) == archive else { throw Failure("CRX round trip") }
         let wrongID = (id.hasPrefix("a") ? "b" : "a") + String(id.dropFirst())
         guard (try? Crx.verifiedZip(file, id: wrongID)) == nil else { throw Failure("Accepted the wrong listing") }
+        try file.write(to: URL.documentsDirectory.appendingPathComponent("signed.crx"))
         file.append(0)
         guard (try? Crx.verifiedZip(file, id: id)) == nil else { throw Failure("Accepted a modified archive") }
+        try file.write(to: URL.documentsDirectory.appendingPathComponent("changed.crx"))
         checkpoint("OK Local CRX verification, wrong ID and modified archive")
     }
 
@@ -125,6 +127,10 @@ enum ExtensionSmoke {
                 }
                 let test = documents.appendingPathComponent("test.zip")
                 try verifyChromeFixture(Data(contentsOf: test))
+                manager.add(file: documents.appendingPathComponent("changed.crx"))
+                try await wait { !manager.busy }
+                try check(manager.message != nil && manager.pending == nil, "Rejected modified CRX file")
+                manager.message = nil
                 manager.add(file: documents.appendingPathComponent("wrapped.zip"))
                 try await wait { !manager.busy }
                 try check(manager.pending?.entry.name == "Page Marker", "Single folder archive")
@@ -187,6 +193,18 @@ enum ExtensionSmoke {
                 manager.remove(entry.id)
                 try await wait { !manager.busy }
                 try check(manager.entries.isEmpty && manager.controller.extensionContexts.isEmpty, "Uninstalled")
+                manager.add(file: documents.appendingPathComponent("signed.crx"))
+                try await wait { !manager.busy }
+                guard let file = manager.pending, case .signedFile = file.entry.revision.source else {
+                    throw Failure("Failed to review signed CRX file")
+                }
+                manager.install(access: .all)
+                try await wait { !manager.busy }
+                try check(manager.entries.first?.id == file.entry.id, "Installed signed CRX file")
+                try await visit(home, injected: true, "Content script from signed CRX")
+                manager.remove(file.entry.id)
+                try await wait { !manager.busy }
+                try await visit(home, injected: false, "Uninstalled CRX no longer injects")
                 for offer in manager.catalog {
                     let url = documents.appendingPathComponent(offer.name + ".zip")
                     guard FileManager.default.fileExists(atPath: url.path) else {
@@ -196,12 +214,24 @@ enum ExtensionSmoke {
                     manager.add(file: url)
                     try await wait { !manager.busy }
                     if let review = manager.pending {
-                        record("Parsed \(review.entry.name) \(review.entry.version). Warnings \(review.entry.warnings)")
+                        _ = try await manager.openPackage(review.entry)
+                        record("WebKit read \(review.entry.name) \(review.entry.version). Warnings \(review.entry.warnings)")
                         manager.cancelReview()
                     } else {
-                        record("Could not parse \(offer.name) \(manager.message ?? "")")
-                        manager.message = nil
+                        throw Failure("Could not parse \(offer.name) \(manager.message ?? "")")
                     }
+                }
+                let chromeFile = documents.appendingPathComponent("DarkReader.crx")
+                if FileManager.default.fileExists(atPath: chromeFile.path) {
+                    manager.add(file: chromeFile)
+                    try await wait { !manager.busy }
+                    guard let review = manager.pending, case .signedFile(let id) = review.entry.revision.source,
+                          Crx.id(in: ExtensionManager.darkReaderListing) == id else {
+                        throw Failure("Could not verify Dark Reader \(manager.message ?? "")")
+                    }
+                    _ = try await manager.openPackage(review.entry)
+                    record("WebKit read signed \(review.entry.name) \(review.entry.version)")
+                    manager.cancelReview()
                 }
                 record("Checking Chrome Web Store signature and metadata")
                 manager.add(storeLink: "https://chromewebstore.google.com/detail/sponsorblock-for-youtube/mnjggcdmjocbbbhaepdhchncahnbgone")
@@ -210,6 +240,7 @@ enum ExtensionSmoke {
                     try await Task.sleep(for: .milliseconds(100))
                 }
                 if let review = manager.pending {
+                    _ = try await manager.openPackage(review.entry)
                     record("Verified Chrome package \(review.entry.name) \(review.entry.version)")
                     manager.cancelReview()
                 } else {

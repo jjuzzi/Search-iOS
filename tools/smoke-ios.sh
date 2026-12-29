@@ -124,6 +124,11 @@ fetch_fixture https://github.com/ajayyy/SponsorBlock/releases/download/6.1.7/Saf
     f2f4d67467ca61161f38d65668539cbda0ada0df179459038a52fd4007a11b17 SponsorBlock
 fetch_fixture https://github.com/uBlockOrigin/uBOL-home/releases/download/2026.1228.1533/uBOLite_2026.1228.1533.safari.zip \
     12d656e88777a71b850a0ba3b06ea8f41be9f21d8a071ee8869a2cd1b3162a9b 'uBlock Origin Lite'
+fetch_fixture 'https://clients2.google.com/service/update2/crx?response=redirect&prodversion=156.0.0.0&acceptformat=crx3&x=id%3Deimadpbcbfnmbkopoojfekhnkhdbieeh%26installsource%3Dondemand%26uc' \
+    7fd7c9bd78d7a4bff7880758a1179761b854c6d8bb052c4c7a633e31836e4770 DarkReader
+if [[ -f "$documents/DarkReader.zip" ]]; then
+    mv "$documents/DarkReader.zip" "$documents/DarkReader.crx"
+fi
 for phase in install restore; do
     result="$(xcrun simctl launch "$sim" "$app" -welcomed YES -extensionSmoke "$phase")"
     echo "$result ($phase)"

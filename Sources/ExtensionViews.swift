@@ -43,7 +43,7 @@ struct ExtensionList: View {
             } header: {
                 Text("Import an extension")
             } footer: {
-                Text("Choose a web extension ZIP or folder containing manifest.json. Search can’t copy extensions from Safari. Some desktop features may be unavailable on iPhone.")
+                Text("Choose a signed CRX, a ZIP, or a folder with manifest.json. Search can’t copy extensions from Safari. Some desktop features may be unavailable on iPhone.")
             }
 
             Section {
@@ -92,7 +92,7 @@ struct ExtensionList: View {
         .navigationBarTitleDisplayMode(.inline)
         .tint(Palette.ink)
         .safeAreaInset(edge: .bottom) { status }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.zip, .folder]) { result in
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.zip, .folder, UTType(filenameExtension: "crx") ?? .data]) { result in
             switch result {
             case .success(let file): manager.add(file: file, replacing: replacing)
             case .failure(let error): manager.message = error.localizedDescription
@@ -214,7 +214,7 @@ private struct InstalledExtension: View {
                 }
                 if entry.canUpdate {
                     Button("Check for Update") { manager.update(entry.id) }
-                } else if case .file = entry.revision.source {
+                } else if entry.canUpdateFromFile {
                     Button("Update from Files", action: replace)
                 }
                 if entry.canRevert {

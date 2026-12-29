@@ -7,6 +7,7 @@ import ZIPFoundation
 /// access to a file provider or save the user's path or URL query parameters.
 enum ExtensionSource: Codable, Equatable, Sendable {
     case file(String)
+    case signedFile(String)
     case chrome(String)
     case publisher(URL, String)
 }
@@ -47,23 +48,31 @@ enum ExtensionPackage {
         // Give iCloud and other file providers a chance to materialize the
         // complete package before reading any of its files.
         var error: NSError?
-        var result: Result<Void, Error> = .failure(Problem.archive)
+        var result: Result<ExtensionSource, Error> = .failure(Problem.archive)
         NSFileCoordinator().coordinate(readingItemAt: file, options: [], error: &error) { url in
             result = Result {
                 let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
                 guard values.isSymbolicLink != true else { throw Problem.unsafe }
+                var source = ExtensionSource.file(file.lastPathComponent)
                 try stageContents(to: destination) { output in
                     if values.isDirectory == true {
                         try output.copyFolder(url)
                     } else {
-                        try output.unpack(readFile(url, limit: fileLimit))
+                        let data = try readFile(url, limit: fileLimit)
+                        if file.pathExtension.lowercased() == "crx" || data.starts(with: "Cr24".utf8) {
+                            let package = try Crx.verify(data, expectedID: nil)
+                            source = .signedFile(package.id)
+                            try output.unpack(package.zip)
+                        } else {
+                            try output.unpack(data)
+                        }
                     }
                 }
+                return source
             }
         }
         if let error { throw error }
-        try result.get()
-        return .file(file.lastPathComponent)
+        return try result.get()
     }
 
     static func stage(storeLink: String, to destination: URL) async throws -> ExtensionSource {
@@ -74,10 +83,22 @@ enum ExtensionPackage {
     static func stage(source: ExtensionSource, to destination: URL) async throws -> ExtensionSource {
         let zip: Data
         switch source {
-        case .file: throw Problem.archive
+        case .file, .signedFile: throw Problem.archive
         case .chrome(let id):
             guard Crx.validID(id) else { throw Crx.Refused.notAnID }
-            let crx = try await download(Crx.downloadURL(for: id))
+            let url = Crx.downloadURL(for: id)
+            let crx: Data
+            do {
+                crx = try await download(url)
+            } catch let first as URLError where first.code == .networkConnectionLost || first.code == .secureConnectionFailed {
+                // Retry a transient handshake once in a fresh session. Always
+                // leave certificate and hostname validation to the system.
+                try await Task.sleep(for: .seconds(1))
+                do { crx = try await download(url) }
+                catch let second as URLError {
+                    throw ExtensionFailure("Couldn’t reach the Chrome Web Store securely (\(second.code.rawValue)). Use Add from Files to import a trusted, signed CRX file.")
+                }
+            }
             zip = try Crx.verifiedZip(crx, id: id)
         case .publisher(let url, let digest):
             zip = try await download(url)

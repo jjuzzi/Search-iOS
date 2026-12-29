@@ -57,7 +57,14 @@ enum Crx {
     /// CRX3 signs a fixed prefix, the length-prefixed SignedData and the ZIP.
     /// The publisher's key must match the requested ID as well as the signature.
     static func verifiedZip(_ crx: Data, id: String) throws -> Data {
-        guard crx.count > 12, crx.starts(with: "Cr24".utf8), validID(id) else { throw Refused.notCrx }
+        guard validID(id) else { throw Refused.notAnID }
+        return try verify(crx, expectedID: id).zip
+    }
+
+    /// A signed file identifies a publisher key, but does not prove that the
+    /// file came from the store. The UI keeps those two sources distinct.
+    static func verify(_ crx: Data, expectedID: String?) throws -> (id: String, zip: Data) {
+        guard crx.count > 12, crx.starts(with: "Cr24".utf8) else { throw Refused.notCrx }
         let bytes = Array(crx.prefix(12))
         let headerSize = Int(le32(bytes, 8))
         guard le32(bytes, 4) == 3, headerSize <= 1_048_576, 12 + headerSize < crx.count else { throw Refused.notCrx }
@@ -65,7 +72,9 @@ enum Crx {
         let signed = header.filter { $0.0 == 10000 }
         guard signed.count == 1, let signedHeader = signed.first?.1,
               let crxID = protobuf(signedHeader).first(where: { $0.0 == 1 })?.1,
-              crxID.count == 16, letters(crxID) == id else { throw Refused.unsignedOrWrong }
+              crxID.count == 16 else { throw Refused.unsignedOrWrong }
+        let id = letters(crxID)
+        if let expectedID, expectedID != id { throw Refused.unsignedOrWrong }
 
         let zip = crx.dropFirst(12 + headerSize)
         var hasher = SHA256()
@@ -84,12 +93,12 @@ enum Crx {
             if type == 2, let rsa = rsaKey(key),
                SecKeyVerifySignature(rsa, .rsaSignatureDigestPKCS1v15SHA256,
                                      Data(digest) as CFData, Data(signature) as CFData, nil) {
-                return Data(zip)
+                return (id, Data(zip))
             }
             if type == 3, let ec = try? P256.Signing.PublicKey(derRepresentation: Data(key)),
                let sig = try? P256.Signing.ECDSASignature(derRepresentation: Data(signature)),
                ec.isValidSignature(sig, for: digest) {
-                return Data(zip)
+                return (id, Data(zip))
             }
         }
         throw Refused.unsignedOrWrong

@@ -55,6 +55,7 @@ struct ExtensionEntry: Codable, Identifiable {
     var warnings: [String] { revision.warnings }
     var hasOptions: Bool { revision.hasOptions }
     var canRevert: Bool { previous != nil }
+    var canUpdateFromFile: Bool { revision.source.isLocal }
     var canUpdate: Bool {
         if case .chrome = revision.source { return true }
         return false
@@ -62,6 +63,7 @@ struct ExtensionEntry: Codable, Identifiable {
     var sourceTitle: String {
         switch revision.source {
         case .file(let name): return "Unverified file · \(name)"
+        case .signedFile(let id): return "Signed CRX file · \(id)"
         case .chrome(let id): return "Chrome Web Store · \(id)"
         case .publisher(let url, _): return "Verified release · \(url.pathComponents.dropFirst().prefix(2).joined(separator: "/"))"
         }
@@ -235,13 +237,16 @@ final class ExtensionManager: NSObject, ObservableObject {
                 let revision = ExtensionRevision(manifest, source: source, directory: fresh)
                 let previous = entries.first { entry in
                     if let id { return entry.id == id }
-                    if source.isLocal { return false }
+                    if case .file = source { return false }
                     return entry.revision.source == source
+                }
+                if let previous, case .signedFile = previous.revision.source, previous.revision.source != source {
+                    throw ExtensionFailure("The signing key does not match the installed extension.")
                 }
                 if let previous, source.isLocal, previous.name != revision.name {
                     throw ExtensionFailure("This file belongs to a different extension. Install it separately.")
                 }
-                if let previous, previous.version == revision.version, !source.isLocal {
+                if let previous, previous.version == revision.version, !source.isUnsigned {
                     throw ExtensionFailure("\(previous.name) \(previous.version) is already installed.")
                 }
                 var entry = ExtensionEntry(id: previous?.id ?? UUID(), revision: revision)
@@ -281,7 +286,7 @@ final class ExtensionManager: NSObject, ObservableObject {
         }
     }
 
-    private func openPackage(_ entry: ExtensionEntry) async throws -> WKWebExtension {
+    func openPackage(_ entry: ExtensionEntry) async throws -> WKWebExtension {
         let url = directory(entry.revision.directory)
         checkpoint("Opening approved package in WebKit")
         let package = try await WKWebExtension(resourceBaseURL: url)
@@ -492,8 +497,12 @@ final class ExtensionManager: NSObject, ObservableObject {
 }
 
 private extension ExtensionSource {
-    var isLocal: Bool {
+    var isUnsigned: Bool {
         if case .file = self { return true }
         return false
+    }
+    var isLocal: Bool {
+        if case .signedFile = self { return true }
+        return isUnsigned
     }
 }
