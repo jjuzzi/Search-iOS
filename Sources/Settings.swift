@@ -18,6 +18,16 @@ struct Settings: View {
             Form {
                 DefaultBrowserSection()
 
+                if #available(iOS 18.4, *) {
+                    Section {
+                        NavigationLink {
+                            ExtensionList()
+                        } label: {
+                            Label("Extensions", systemImage: "puzzlepiece.extension")
+                        }
+                    }
+                }
+
                 Section {
                     Picker("Search with", selection: $prefs.engine) {
                         ForEach(Engine.allCases) { engine in

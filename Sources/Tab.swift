@@ -90,10 +90,16 @@ final class Tab: NSObject, ObservableObject, Identifiable {
     let key: String
     let web: PageView
 
-    @Published private(set) var title = ""
-    @Published private(set) var address: URL?
+    @Published private(set) var title = "" {
+        didSet { if #available(iOS 18.4, *), title != oldValue { extensionChanged(.title) } }
+    }
+    @Published private(set) var address: URL? {
+        didSet { if #available(iOS 18.4, *), address != oldValue { extensionChanged(.URL) } }
+    }
     @Published private(set) var progress: Double = 0
-    @Published private(set) var loading = false
+    @Published private(set) var loading = false {
+        didSet { if #available(iOS 18.4, *), loading != oldValue { extensionChanged(.loading) } }
+    }
     @Published private(set) var canGoBack = false
     @Published private(set) var canGoForward = false
     /// The colour the page asks to be framed in, for the band under the
@@ -119,7 +125,9 @@ final class Tab: NSObject, ObservableObject, Identifiable {
     /// What the page last looked like, for walking past it and the sheet.
     @Published private(set) var snapshot: UIImage?
     /// One letter, when the tab has been pinned.
-    @Published var pin: String?
+    @Published var pin: String? {
+        didSet { if #available(iOS 18.4, *), pin != oldValue { extensionChanged(.pinned) } }
+    }
     /// The pin's own name for it everywhere (the Mac's PinDef id), the page
     /// it was pinned at, and a name given to it, if any.
     var pinID: UUID?
@@ -192,7 +200,12 @@ final class Tab: NSObject, ObservableObject, Identifiable {
     ) {
         self.isPrivate = isPrivate
         self.key = key
-        web = PageView(frame: .zero, configuration: configuration ?? Web.configuration())
+        let config = configuration ?? Web.configuration(private: isPrivate)
+        if #available(iOS 18.4, *) {
+            config.webExtensionController = isPrivate || !config.websiteDataStore.isPersistent
+                ? nil : ExtensionManager.shared.controller
+        }
+        web = PageView(frame: .zero, configuration: config)
         super.init()
         web.allowsBackForwardNavigationGestures = true
         // See-through until the page has drawn: an empty web view paints
@@ -323,6 +336,7 @@ final class Tab: NSObject, ObservableObject, Identifiable {
 
     /// Loads the page a restored tab has been holding a place for.
     func wake() {
+        if #available(iOS 18.4, *), ExtensionManager.shared.deferWake(self) { return }
         if needsReload {
             needsReload = false
             web.reload()

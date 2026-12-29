@@ -389,6 +389,7 @@ struct ContentView: View {
         // in front, whatever was showing over it.
         .onOpenURL { url in
             browser.settings = false
+            browser.extensionSheet = false
             browser.showingBookmarks = false
             browser.showingOthers = false
             browser.siteSheet = false
@@ -404,6 +405,18 @@ struct ContentView: View {
         .sheet(isPresented: $browser.settings) {
             Settings(browser: browser)
                 .presentationDetents([.large])
+        }
+        .sheet(isPresented: $browser.extensionSheet) {
+            if #available(iOS 18.4, *) {
+                NavigationStack {
+                    ExtensionList()
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { browser.extensionSheet = false }
+                            }
+                        }
+                }
+            }
         }
         .fullScreenCover(isPresented: $welcoming) {
             Welcome {
@@ -457,6 +470,11 @@ struct ContentView: View {
         .onAppear {
             Shortcuts.browser = browser
             Shortcuts.offerQuickActions()
+            #if EXTENSION_TESTS && targetEnvironment(simulator)
+            if #available(iOS 18.4, *), let phase = UserDefaults.standard.string(forKey: "extensionSmoke") {
+                Task { await ExtensionSmoke.run(phase, browser: browser) }
+            }
+            #endif
             #if DEBUG
             // Test runs: `-open https://…` opens it, no typing needed.
             if let address = UserDefaults.standard.string(forKey: "open"), let url = URL(string: address) {

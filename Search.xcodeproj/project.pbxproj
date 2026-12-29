@@ -6,6 +6,14 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AB1122334455667788990013 /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = AB1122334455667788990012; };
+		AB11223344556677889900B6 /* ZIPFoundation-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = AB11223344556677889900F6 /* ZIPFoundation-LICENSE.txt */; };
+		AB11223344556677889900B5 /* ExtensionSmoke.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB11223344556677889900F5 /* ExtensionSmoke.swift */; };
+		AB11223344556677889900B4 /* ExtensionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB11223344556677889900F4 /* ExtensionViews.swift */; };
+		AB11223344556677889900B3 /* ExtensionBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB11223344556677889900F3 /* ExtensionBrowser.swift */; };
+		AB11223344556677889900B2 /* ExtensionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB11223344556677889900F2 /* ExtensionManager.swift */; };
+		AB11223344556677889900B1 /* ExtensionPackage.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB11223344556677889900F1 /* ExtensionPackage.swift */; };
+		AB11223344556677889900B0 /* Crx.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB11223344556677889900F0 /* Crx.swift */; };
 		AA11BB22CC33DD44EE550505 /* Settings.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550506 /* Settings.swift */; };
 		AA11BB22CC33DD44EE550503 /* Prefs.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550504 /* Prefs.swift */; };
 		AA11BB22CC33DD44EE550501 /* Engine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550502 /* Engine.swift */; };
@@ -48,6 +56,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		AB11223344556677889900F6 /* ZIPFoundation-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "ZIPFoundation-LICENSE.txt"; sourceTree = "<group>"; };
+		AB11223344556677889900F5 /* ExtensionSmoke.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ExtensionSmoke.swift"; sourceTree = "<group>"; };
+		AB11223344556677889900F4 /* ExtensionViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ExtensionViews.swift"; sourceTree = "<group>"; };
+		AB11223344556677889900F3 /* ExtensionBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ExtensionBrowser.swift"; sourceTree = "<group>"; };
+		AB11223344556677889900F2 /* ExtensionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ExtensionManager.swift"; sourceTree = "<group>"; };
+		AB11223344556677889900F1 /* ExtensionPackage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ExtensionPackage.swift"; sourceTree = "<group>"; };
+		AB11223344556677889900F0 /* Crx.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Crx.swift"; sourceTree = "<group>"; };
 		AA11BB22CC33DD44EE550506 /* Settings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Settings.swift; sourceTree = "<group>"; };
 		AA11BB22CC33DD44EE550504 /* Prefs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Prefs.swift; sourceTree = "<group>"; };
 		AA11BB22CC33DD44EE550502 /* Engine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Engine.swift; sourceTree = "<group>"; };
@@ -94,7 +109,7 @@
 		263F653419F1526CB3F173B3 = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
-			files = ();
+			files = (AB1122334455667788990013 /* ZIPFoundation in Frameworks */,);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
@@ -126,6 +141,13 @@
 				C2D3E4F5A6B7C8D9E0F1A2B3 /* Keys.swift */,
 				C1D2E3F4A5B6C7D8E9F0A1B2 /* Site.swift */,
 				EA870B8CDF2D5CE6AC9C75E1 /* Tab.swift */,
+				AB11223344556677889900F6 /* ZIPFoundation-LICENSE.txt */,
+				AB11223344556677889900F5 /* ExtensionSmoke.swift */,
+				AB11223344556677889900F4 /* ExtensionViews.swift */,
+				AB11223344556677889900F3 /* ExtensionBrowser.swift */,
+				AB11223344556677889900F2 /* ExtensionManager.swift */,
+				AB11223344556677889900F1 /* ExtensionPackage.swift */,
+				AB11223344556677889900F0 /* Crx.swift */,
 				BC52428BD328590F9419F77D /* Views.swift */,
 				AA11BB22CC33DD44EE550002 /* Mock.swift */,
 				AA11BB22CC33DD44EE550506 /* Settings.swift */,
@@ -175,6 +197,7 @@
 			);
 			buildRules = ();
 			dependencies = ();
+			packageProductDependencies = (AB1122334455667788990012 /* ZIPFoundation */,);
 			name = Search;
 			productName = Search;
 			productReference = 464120BE58E35723ABFE6B9A /* Search.app */;
@@ -196,6 +219,7 @@
 			hasScannedForEncodings = 0;
 			knownRegions = (en, Base, fr);
 			mainGroup = 6964C0E7B2F2553089A68FEC;
+			packageReferences = (AB1122334455667788990011 /* ZIPFoundation */,);
 			productRefGroup = D9A9174B6FD550C69B4C0878 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -205,12 +229,32 @@
 		};
 /* End PBXProject section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		AB1122334455667788990011 /* ZIPFoundation */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/weichsel/ZIPFoundation.git";
+			requirement = {
+				kind = revision;
+				revision = e7048f0569f0ba37df26f8357f560b9d25e9a284;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		AB1122334455667788990012 /* ZIPFoundation */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AB1122334455667788990011;
+			productName = ZIPFoundation;
+		};
+/* End XCSwiftPackageProductDependency section */
+
 /* Begin PBXResourcesBuildPhase section */
 		B986D822225D524AA98CED23 = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				AA11BB22CC33DD44EE550401 /* Assets.xcassets in Resources */,
+				AB11223344556677889900B6 /* ZIPFoundation-LICENSE.txt in Resources */,
 				B7C8D9E0F1A2B3C4D5E6F7A8 /* PrivacyInfo.xcprivacy in Resources */,
 				B6C7D8E9F0A1B2C3D4E5F6A7 /* InfoPlist.xcstrings in Resources */,
 				B5C6D7E8F9A0B1C2D3E4F5A6 /* Localizable.xcstrings in Resources */,
@@ -239,6 +283,12 @@
 				B2C3D4E5F6A7B8C9D0E1F2A3 /* Keys.swift in Sources */,
 				B1C2D3E4F5A6B7C8D9E0F1A2 /* Site.swift in Sources */,
 				C146817CE1CA52479F9AE9A4 /* Tab.swift in Sources */,
+				AB11223344556677889900B5 /* ExtensionSmoke.swift in Sources */,
+				AB11223344556677889900B4 /* ExtensionViews.swift in Sources */,
+				AB11223344556677889900B3 /* ExtensionBrowser.swift in Sources */,
+				AB11223344556677889900B2 /* ExtensionManager.swift in Sources */,
+				AB11223344556677889900B1 /* ExtensionPackage.swift in Sources */,
+				AB11223344556677889900B0 /* Crx.swift in Sources */,
 				782A0D32A3A35CEF96B045A1 /* Views.swift in Sources */,
 				AA11BB22CC33DD44EE550001 /* Mock.swift in Sources */,
 				AA11BB22CC33DD44EE550505 /* Settings.swift in Sources */,
@@ -302,7 +352,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) SIDELOAD";
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Sources/Info.plist;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -312,7 +362,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Search";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.jjuzzi.search;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -326,7 +376,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) SIDELOAD";
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Sources/Info.plist;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -336,7 +386,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Search";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.jjuzzi.search;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;

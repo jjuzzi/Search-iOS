@@ -1,0 +1,347 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Keep changes to the extension list out of the address bar and the rest of the page.
+@available(iOS 18.4, *)
+struct ExtensionPins<Row: View>: View {
+    @ObservedObject private var manager = ExtensionManager.shared
+    let row: (ExtensionEntry) -> Row
+
+    private var pinned: [ExtensionEntry] {
+        guard manager.canRun else { return [] }
+        return manager.entries.filter { $0.enabled && $0.pinned && $0.error == nil }
+    }
+
+    var body: some View {
+        ForEach(pinned) { entry in row(entry) }
+            .disabled(manager.busy)
+    }
+}
+
+/// Both Settings and the address menu present this form. Keep a single presenter
+/// for imports, updates and reviews, including when an installed item is replaced.
+@available(iOS 18.4, *)
+struct ExtensionList: View {
+    @ObservedObject private var manager = ExtensionManager.shared
+    @State private var picking = false
+    @State private var replacing: UUID?
+
+    var body: some View {
+        Form {
+            ForEach(manager.entries) { entry in
+                InstalledExtension(manager: manager, entry: entry) {
+                    pickFile(replacing: entry.id)
+                }
+            }
+
+            Section {
+                Button {
+                    pickFile(replacing: nil)
+                } label: {
+                    Label("Add from Files", systemImage: "folder")
+                }
+                ChromeStoreImport { manager.add(storeLink: $0) }
+            } header: {
+                Text("Add an extension")
+            } footer: {
+                Text("Choose a web extension ZIP or folder containing manifest.json. Search can’t copy extensions from Safari. Some desktop features may be unavailable on iPhone.")
+            }
+
+            if !manager.catalog.isEmpty {
+                Section {
+                    ForEach(manager.catalog) { offer in
+                        Button {
+                            manager.add(offer: offer)
+                        } label: {
+                            HStack {
+                                Text(offer.name)
+                                Spacer()
+                                Text(offer.version).font(.footnote).foregroundStyle(.secondary)
+                                Image(systemName: "arrow.down.circle").accessibilityHidden(true)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityHint("Download and review before installing")
+                    }
+                } header: {
+                    Text("Safari web extensions")
+                } footer: {
+                    Text("Download directly from the developer and review permissions before installing. Extensions stay off in private tabs.")
+                }
+            }
+        }
+        .disabled(manager.busy)
+        .navigationTitle("Extensions")
+        .navigationBarTitleDisplayMode(.inline)
+        .tint(Palette.ink)
+        .safeAreaInset(edge: .bottom) { status }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.zip, .folder]) { result in
+            switch result {
+            case .success(let file): manager.add(file: file, replacing: replacing)
+            case .failure(let error): manager.message = error.localizedDescription
+            }
+        }
+        .alert("Extensions", isPresented: Binding(
+            get: { manager.message != nil },
+            set: { if !$0 { manager.message = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(manager.message ?? "")
+        }
+        .sheet(item: Binding(
+            get: { manager.pending },
+            set: { if $0 == nil, manager.pending != nil { manager.cancelReview() } }
+        )) { review in
+            ExtensionReviewSheet(manager: manager, review: review)
+        }
+    }
+
+    @ViewBuilder private var status: some View {
+        if manager.busy {
+            ProgressView("Working…")
+                .padding().frame(maxWidth: .infinity).background(.regularMaterial)
+        } else if manager.reloadOffered {
+            VStack(spacing: 6) {
+                Text("Reload regular tabs to apply changes. Unsaved work may be lost.")
+                    .font(.footnote).multilineTextAlignment(.center)
+                HStack(spacing: 24) {
+                    Button("Later") { manager.reloadOffered = false }
+                    Button("Reload Tabs") {
+                        manager.reloadOffered = false
+                        manager.reloadPages()
+                    }
+                    .fontWeight(.semibold)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+            }
+            .padding().frame(maxWidth: .infinity).background(.regularMaterial)
+        }
+    }
+
+    private func pickFile(replacing id: UUID?) {
+        replacing = id
+        picking = true
+    }
+}
+
+private struct ChromeStoreImport: View {
+    let review: (String) -> Void
+    @State private var link = ""
+    @FocusState private var typing: Bool
+
+    private var trimmed: String { link.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        DisclosureGroup {
+            TextField("Paste an extension link", text: $link)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($typing)
+                .submitLabel(.go)
+                .onSubmit(submit)
+            Button("Download and Review", action: submit)
+                .disabled(trimmed.isEmpty)
+        } label: {
+            Label("Chrome Web Store link", systemImage: "link")
+        }
+    }
+
+    private func submit() {
+        guard !trimmed.isEmpty else { return }
+        typing = false
+        review(trimmed)
+    }
+}
+
+@available(iOS 18.4, *)
+private struct InstalledExtension: View {
+    @ObservedObject var manager: ExtensionManager
+    let entry: ExtensionEntry
+    let replace: () -> Void
+    @State private var removing = false
+
+    var body: some View {
+        Section {
+            Toggle(isOn: Binding(
+                get: { entry.enabled },
+                set: { manager.setEnabled($0, for: entry.id) }
+            )) {
+                ExtensionIdentity(entry: entry)
+            }
+            .tint(.green)
+            if let error = entry.error {
+                Label(error, systemImage: "exclamationmark.triangle").font(.callout)
+            }
+            if entry.enabled, manager.canRun {
+                Button {
+                    manager.run(entry.id)
+                } label: {
+                    Label("Run on This Page", systemImage: "play.circle")
+                }
+                .accessibilityLabel("Run \(entry.name) on this page")
+            }
+            DisclosureGroup("Manage") {
+                Toggle("Pin to address menu", isOn: Binding(
+                    get: { entry.pinned },
+                    set: { manager.setPinned($0, for: entry.id) }
+                )).tint(.green)
+                if entry.hasOptions, entry.enabled {
+                    Button("Extension Options") { manager.options(entry.id) }
+                }
+                ExtensionSites(manager: manager, entry: entry)
+                DisclosureGroup("Package details") {
+                    ExtensionPermissions(entry: entry)
+                }
+                if entry.enabled {
+                    Button("Reload Extension") { manager.reload(entry.id) }
+                }
+                if entry.canUpdate {
+                    Button("Check for Update") { manager.update(entry.id) }
+                } else if case .file = entry.revision.source {
+                    Button("Update from Files", action: replace)
+                }
+                if entry.canRevert {
+                    Button("Review Previous Version") { manager.revert(entry.id) }
+                }
+                Button("Remove Extension", role: .destructive) { removing = true }
+                    .confirmationDialog(
+                        "Remove \(entry.name)?", isPresented: $removing, titleVisibility: .visible
+                    ) {
+                        Button("Remove", role: .destructive) { manager.remove(entry.id) }
+                    } message: {
+                        Text("This deletes the extension and its saved data from Search.")
+                    }
+            }
+            .accessibilityHint("Options and website access for \(entry.name)")
+        }
+    }
+}
+
+@available(iOS 18.4, *)
+private struct ExtensionSites: View {
+    @ObservedObject var manager: ExtensionManager
+    let entry: ExtensionEntry
+
+    var body: some View {
+        Picker("Website access", selection: Binding(
+            get: { entry.access },
+            set: { manager.setAccess($0, for: entry.id) }
+        )) {
+            Text("On Tap").tag(ExtensionAccess.onTap)
+            if !entry.sites.isEmpty || entry.access == .selected {
+                Text("Selected Sites").tag(ExtensionAccess.selected)
+            }
+            Text("All Requested Sites").tag(ExtensionAccess.all)
+        }
+        if entry.access != .all, let site = manager.currentSite,
+           entry.access != .selected || !entry.sites.contains(site) {
+            Button("Allow on \(site)") { manager.allowCurrentSite(for: entry.id) }
+        }
+        if !entry.sites.isEmpty {
+            DisclosureGroup("Saved sites") {
+                ForEach(entry.sites, id: \.self) { Text($0) }
+                Button("Clear Saved Sites", role: .destructive) { manager.clearSites(for: entry.id) }
+            }
+        }
+    }
+}
+
+@available(iOS 18.4, *)
+private struct ExtensionReviewSheet: View {
+    @ObservedObject var manager: ExtensionManager
+    let review: ExtensionReview
+    @State private var allowAll = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    ExtensionIdentity(entry: review.entry)
+                } footer: {
+                    Text("Only install extensions you trust. An extension may read and change information on websites you allow.")
+                }
+                Section {
+                    Toggle("Allow all requested sites", isOn: $allowAll).tint(.green)
+                } header: {
+                    Text("Website access")
+                } footer: {
+                    if allowAll {
+                        Text("The extension can run automatically on all requested sites, including future visits.")
+                    } else {
+                        Text("Start with access on tap. To allow a site later, open it and hold the address bar, then choose Extensions and Manage.")
+                    }
+                }
+                Section {
+                    ExtensionPermissions(entry: review.entry)
+                }
+                Section {
+                    Button {
+                        manager.install(access: allowAll ? .all : .onTap)
+                    } label: {
+                        Text(review.updating ? "Update Extension" : "Install Extension")
+                            .fontWeight(.semibold).frame(maxWidth: .infinity)
+                    }
+                    .disabled(manager.busy)
+                }
+            }
+            .navigationTitle("Review Extension")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { manager.cancelReview() }
+                        .disabled(manager.busy)
+                }
+            }
+        }
+        .tint(Palette.ink)
+        .interactiveDismissDisabled(manager.busy)
+    }
+}
+
+@available(iOS 18.4, *)
+private struct ExtensionIdentity: View {
+    let entry: ExtensionEntry
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(entry.name).font(.headline)
+            Text("Version \(entry.version)").font(.subheadline)
+            Text(entry.sourceTitle).font(.footnote).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+@available(iOS 18.4, *)
+private struct ExtensionPermissions: View {
+    let entry: ExtensionEntry
+
+    var body: some View {
+        if !entry.warnings.isEmpty {
+            Label("Compatibility", systemImage: "exclamationmark.triangle")
+                .font(.headline)
+            values(entry.warnings)
+        }
+        Text("Required permissions").font(.headline)
+        values(entry.permissions)
+        Text("Requested websites").font(.headline)
+        values(entry.hosts)
+        if !entry.optionalPermissions.isEmpty {
+            Text("Optional permissions").font(.headline)
+            values(entry.optionalPermissions)
+        }
+    }
+
+    @ViewBuilder private func values(_ items: [String]) -> some View {
+        if items.isEmpty {
+            Text("None").foregroundStyle(.secondary)
+        } else {
+            ForEach(Array(Set(items)).sorted(), id: \.self) { value in
+                Text(value).font(.callout).textSelection(.enabled)
+            }
+        }
+    }
+}

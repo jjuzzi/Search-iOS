@@ -7,8 +7,12 @@ import Combine
 
 @MainActor
 final class Browser: NSObject, ObservableObject {
-    @Published private(set) var tabs: [Tab] = []
-    @Published private(set) var activeID: Tab.ID?
+    @Published private(set) var tabs: [Tab] = [] {
+        didSet { if #available(iOS 18.4, *) { extensionTabsChanged(from: oldValue) } }
+    }
+    @Published private(set) var activeID: Tab.ID? {
+        didSet { if #available(iOS 18.4, *) { extensionActiveChanged(from: oldValue) } }
+    }
 
     @Published var editing = false {
         didSet {
@@ -57,6 +61,7 @@ final class Browser: NSObject, ObservableObject {
     /// The system's find bar is up; the pill steps aside for it.
     @Published var finding = false
     @Published var settings = false
+    @Published var extensionSheet = false
     /// The bookmarks, and the other devices' tabs.
     @Published var showingBookmarks = false
     /// The folder the bookmarks open on (a folder tapped on New tab).
@@ -134,6 +139,7 @@ final class Browser: NSObject, ObservableObject {
 
     override init() {
         super.init()
+        if #available(iOS 18.4, *) { ExtensionManager.shared.start(self) }
         defer {
             offering = Offering(self, prefs: .shared)
             Sync.shared.browser = self
@@ -979,6 +985,12 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
             decisionHandler(.cancel, preferences)
             return
         }
+        if scheme == "webkit-extension" {
+            // WebKit checks web-accessible subresources. A regular tab can
+            // never become a privileged extension page or send it to iOS.
+            decisionHandler(action.targetFrame?.isMainFrame == false ? .allow : .cancel, preferences)
+            return
+        }
         if !["http", "https", "about", "data", "blob", "file"].contains(scheme) {
             decisionHandler(.cancel, preferences)
             if action.navigationType == .linkActivated || action.targetFrame?.isMainFrame != false {
@@ -1188,7 +1200,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
             // opening a restaurant's menu on another host was refused at
             // every tap with no way through (mail, 1 Dec).
             let url = action.request.url
-            let isPrivate = tabs.first { $0.web === webView }?.isPrivate ?? false
+            let isPrivate = !webView.configuration.websiteDataStore.isPersistent
             say(String(localized: "Pop-up blocked"), action: url.map { url in
                 { [weak self] in self?.open(url, private: isPrivate, behind: false) }
             })
@@ -1200,7 +1212,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
         // A window opened from a private tab is private too: it shares the
         // opener's store, which WebKit has already put in the configuration.
         let opener = tabs.first { $0.web === webView }
-        let tab = Tab(configuration: configuration, isPrivate: opener?.isPrivate ?? false)
+        let tab = Tab(configuration: configuration, isPrivate: !webView.configuration.websiteDataStore.isPersistent)
         active?.capture()
         // Next to the tab it came from, as a link opened from the menu is.
         prepare(tab)

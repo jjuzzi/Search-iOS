@@ -1,0 +1,491 @@
+import Foundation
+import Combine
+import WebKit
+
+enum ExtensionAccess: String, Codable {
+    case onTap, selected, all
+}
+
+struct ExtensionOffer: Identifiable {
+    let name: String
+    let version: String
+    let source: ExtensionSource
+    var id: String { name }
+}
+
+struct ExtensionRevision: Codable {
+    let directory: UUID
+    let source: ExtensionSource
+    let name: String
+    let version: String
+    let permissions: [String]
+    let optionalPermissions: [String]
+    let hosts: [String]
+    let warnings: [String]
+    let hasOptions: Bool
+
+    @available(iOS 18.4, *)
+    @MainActor init(_ package: WKWebExtension, source: ExtensionSource, directory: UUID) throws {
+        guard (2...3).contains(package.manifestVersion), let title = package.displayName, !title.isEmpty,
+              let number = package.version, !number.isEmpty else {
+            throw ExtensionFailure("Choose a web extension with a name, version and Manifest V2 or V3.")
+        }
+        self.directory = directory
+        self.source = source
+        name = String(title.prefix(128))
+        version = String(number.prefix(64))
+        hasOptions = package.hasOptionsPage
+        let required = package.requestedPermissions.map(\.rawValue)
+        permissions = required.sorted()
+        hosts = package.allRequestedMatchPatterns.map(\.string).sorted()
+        optionalPermissions = (package.optionalPermissions.map(\.rawValue)
+            + package.optionalPermissionMatchPatterns.map(\.string)).sorted()
+        var notes: [String] = []
+        let declared = package.manifest["permissions"] as? [String] ?? []
+        if declared.contains("nativeMessaging") { notes.append("Companion apps and native messaging are unavailable.") }
+        if declared.contains("webRequestBlocking") { notes.append("Blocking webRequest listeners are unsupported.") }
+        if package.hasPersistentBackgroundContent { notes.append("iOS can suspend background activity.") }
+        if required.contains("tabs") {
+            notes.append("With all requested sites allowed, this extension can read titles and addresses of all normal tabs.")
+        }
+        if required.contains("declarativeNetRequest") {
+            notes.append("Global blocking rules are available only with all requested sites allowed.")
+        }
+        if !required.contains("activeTab") && !hosts.isEmpty {
+            notes.append("Automatic page changes need site access. Allow a site and reload it to apply them.")
+        }
+        if package.hasOverrideNewTabPage { notes.append("Search keeps its own new tab page.") }
+        notes.append(contentsOf: package.errors.prefix(5).map { $0.localizedDescription })
+        warnings = notes
+    }
+}
+
+struct ExtensionEntry: Codable, Identifiable {
+    let id: UUID
+    var revision: ExtensionRevision
+    var previous: ExtensionRevision?
+    var enabled = true
+    var pinned = false
+    var access: ExtensionAccess = .onTap
+    var sites: [String] = []
+    var error: String?
+
+    var name: String { revision.name }
+    var version: String { revision.version }
+    var permissions: [String] { revision.permissions }
+    var optionalPermissions: [String] { revision.optionalPermissions }
+    var hosts: [String] { revision.hosts }
+    var warnings: [String] { revision.warnings }
+    var hasOptions: Bool { revision.hasOptions }
+    var canRevert: Bool { previous != nil }
+    var canUpdate: Bool {
+        if case .chrome = revision.source { return true }
+        return false
+    }
+    var sourceTitle: String {
+        switch revision.source {
+        case .file(let name): return "Unverified file · \(name)"
+        case .chrome(let id): return "Chrome Web Store · \(id)"
+        case .publisher(let url, _): return "Verified release · \(url.pathComponents.dropFirst().prefix(2).joined(separator: "/"))"
+        }
+    }
+}
+
+struct ExtensionReview: Identifiable {
+    let entry: ExtensionEntry
+    let updating: Bool
+    var id: UUID { entry.revision.directory }
+}
+
+struct ExtensionFailure: LocalizedError {
+    let errorDescription: String?
+    init(_ text: String) { errorDescription = text }
+}
+
+/// Local to this installation. Extension packages and site permissions never
+/// enter Search's synced settings, Downloads or iCloud Drive.
+@available(iOS 18.4, *)
+@MainActor
+final class ExtensionManager: NSObject, ObservableObject {
+    static let shared = ExtensionManager()
+    let controller = WKWebExtensionController(configuration: .default())
+    weak var browser: Browser?
+    @Published private(set) var entries: [ExtensionEntry] = []
+    @Published private(set) var busy = false
+    @Published var message: String?
+    @Published var pending: ExtensionReview?
+    @Published var reloadOffered = false
+
+    let catalog = [
+        ExtensionOffer(name: "SponsorBlock", version: "6.1.7", source: .publisher(
+            URL(string: "https://github.com/ajayyy/SponsorBlock/releases/download/6.1.7/SafariExtension.zip")!,
+            "f2f4d67467ca61161f38d65668539cbda0ada0df179459038a52fd4007a11b17")),
+        ExtensionOffer(name: "uBlock Origin Lite", version: "2026.1228.1533", source: .publisher(
+            URL(string: "https://github.com/uBlockOrigin/uBOL-home/releases/download/2026.1228.1533/uBOLite_2026.1228.1533.safari.zip")!,
+            "12d656e88777a71b850a0ba3b06ea8f41be9f21d8a071ee8869a2cd1b3162a9b"))
+    ]
+
+    private var loaded: [UUID: WKWebExtensionContext] = [:]
+    private let root = URL.applicationSupportDirectory.appending(path: "WebExtensions", directoryHint: .isDirectory)
+    private var registry: URL { root.appendingPathComponent("installed.json") }
+    private var prepared: WKWebExtension?
+    private var staged: UUID?
+    private var startup = false
+    private var wakeups: [() -> Void] = []
+
+    private override init() {
+        super.init()
+        controller.delegate = self
+    }
+
+    private func directory(_ id: UUID) -> URL {
+        root.appendingPathComponent(id.uuidString, isDirectory: true)
+    }
+
+    private func save(_ updated: [ExtensionEntry]) throws {
+        let data = try JSONEncoder().encode(updated)
+        try data.write(to: registry, options: .atomic)
+        entries = updated
+    }
+
+    private func discard(_ id: UUID) {
+        guard !entries.contains(where: { $0.revision.directory == id || $0.previous?.directory == id }) else { return }
+        try? FileManager.default.removeItem(at: directory(id))
+    }
+
+    func start(_ window: Browser) {
+        guard browser == nil else { return }
+        browser = window
+        do {
+            var folder = root
+            let files = FileManager.default
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            var flags = URLResourceValues()
+            flags.isExcludedFromBackup = true
+            try folder.setResourceValues(flags)
+            if files.fileExists(atPath: registry.path) {
+                entries = try JSONDecoder().decode([ExtensionEntry].self, from: Data(contentsOf: registry))
+            }
+            for name in try files.contentsOfDirectory(atPath: root.path) {
+                if let unused = UUID(uuidString: name) { discard(unused) }
+            }
+        } catch {
+            message = "Couldn’t read extensions. \(error.localizedDescription)"
+            return
+        }
+        guard entries.contains(where: \.enabled) else { return }
+        startup = true
+        busy = true
+        Task {
+            defer {
+                startup = false
+                busy = false
+                let queue = wakeups
+                wakeups.removeAll()
+                queue.forEach { $0() }
+            }
+            for var entry in entries where entry.enabled {
+                let marker = root.appendingPathComponent("starting-" + entry.id.uuidString)
+                do {
+                    defer { try? FileManager.default.removeItem(at: marker) }
+                    guard !FileManager.default.fileExists(atPath: marker.path) else {
+                        throw ExtensionFailure("Startup was interrupted. Enable this extension to try again.")
+                    }
+                    try Data().write(to: marker)
+                    let package = try await WKWebExtension(resourceBaseURL: directory(entry.revision.directory))
+                    try load(entry, package)
+                } catch {
+                    entry.enabled = false
+                    entry.error = error.localizedDescription
+                    do { try replace(entry) } catch { message = error.localizedDescription }
+                }
+            }
+        }
+    }
+
+    /// Delay a restored page only for the initial set of enabled extensions.
+    func deferWake(_ tab: Tab) -> Bool {
+        guard startup, !tab.isPrivate else { return false }
+        wakeups.append { [weak tab] in tab?.wake() }
+        return true
+    }
+
+    func add(file: URL, replacing: UUID? = nil) {
+        if let replacing, let old = entries.first(where: { $0.id == replacing }) {
+            guard case .file = old.revision.source else {
+                message = "Install this file separately. Verified installations keep their original source."
+                return
+            }
+        }
+        review(replacing: replacing) { try await ExtensionPackage.stage(file: file, to: $0) }
+    }
+
+    func add(storeLink: String) {
+        review { try await ExtensionPackage.stage(storeLink: storeLink, to: $0) }
+    }
+
+    func add(offer: ExtensionOffer) {
+        review { try await ExtensionPackage.stage(source: offer.source, to: $0) }
+    }
+
+    func update(_ id: UUID) {
+        guard let entry = entries.first(where: { $0.id == id }), entry.canUpdate else { return }
+        review(replacing: id) { try await ExtensionPackage.stage(source: entry.revision.source, to: $0) }
+    }
+
+    private func review(replacing id: UUID? = nil, stage: @escaping (URL) async throws -> ExtensionSource) {
+        guard !busy, pending == nil else { return }
+        busy = true
+        message = nil
+        Task {
+            defer { busy = false }
+            let fresh = UUID()
+            let destination = directory(fresh)
+            do {
+                let source = try await stage(destination)
+                let package = try await WKWebExtension(resourceBaseURL: destination)
+                let revision = try ExtensionRevision(package, source: source, directory: fresh)
+                let previous = entries.first { entry in
+                    if let id { return entry.id == id }
+                    if case .file = source { return false }
+                    return entry.revision.source == source
+                }
+                if let previous, case .file = source, previous.name != revision.name {
+                    throw ExtensionFailure("This file belongs to a different extension. Install it separately.")
+                }
+                if let previous, previous.version == revision.version, !source.isLocal {
+                    throw ExtensionFailure("\(previous.name) \(previous.version) is already installed.")
+                }
+                var entry = ExtensionEntry(id: previous?.id ?? UUID(), revision: revision)
+                entry.previous = previous?.revision
+                entry.pinned = previous?.pinned ?? false
+                prepared = package
+                staged = fresh
+                pending = ExtensionReview(entry: entry, updating: previous != nil)
+            } catch {
+                discard(fresh)
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    func cancelReview() {
+        prepared = nil
+        pending = nil
+        if let staged { discard(staged) }
+        staged = nil
+    }
+
+    func install(access: ExtensionAccess) {
+        guard !busy, let package = prepared, var entry = pending?.entry else { return }
+        entry.access = access
+        commit(entry, package)
+        cancelReview()
+    }
+
+    func revert(_ id: UUID) {
+        guard !busy, var entry = entries.first(where: { $0.id == id }), let prior = entry.previous else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let package = try await WKWebExtension(resourceBaseURL: directory(prior.directory))
+                entry.previous = entry.revision
+                entry.revision = prior
+                entry.sites = []
+                entry.access = .onTap
+                entry.error = nil
+                prepared = package
+                pending = ExtensionReview(entry: entry, updating: true)
+            } catch { message = error.localizedDescription }
+        }
+    }
+
+    private func replace(_ entry: ExtensionEntry) throws {
+        var updated = entries
+        if let index = updated.firstIndex(where: { $0.id == entry.id }) { updated[index] = entry }
+        else { updated.append(entry) }
+        try save(updated)
+    }
+
+    private func commit(_ entry: ExtensionEntry, _ package: WKWebExtension?) {
+        let before = entries.first { $0.id == entry.id }
+        let context = loaded[entry.id]
+        do {
+            try unload(entry.id)
+            if entry.enabled, let package { try load(entry, package) }
+            try replace(entry)
+            if let unused = before?.previous?.directory { discard(unused) }
+            offerReload()
+        } catch {
+            if let before, let context, loaded[entry.id] !== context {
+                try? unload(entry.id)
+                do { try load(before, context.webExtension) }
+                catch {
+                    var paused = before
+                    paused.enabled = false
+                    paused.error = error.localizedDescription
+                    try? replace(paused)
+                }
+            } else if context == nil { try? unload(entry.id) }
+            message = error.localizedDescription
+        }
+    }
+
+    private func change(_ id: UUID, _ edit: (inout ExtensionEntry) -> Void) {
+        guard !busy, var entry = entries.first(where: { $0.id == id }) else { return }
+        edit(&entry)
+        entry.error = nil
+        if !entry.enabled || loaded[id] != nil {
+            commit(entry, loaded[id]?.webExtension)
+        } else {
+            busy = true
+            Task {
+                defer { busy = false }
+                do {
+                    let package = try await WKWebExtension(resourceBaseURL: directory(entry.revision.directory))
+                    commit(entry, package)
+                } catch { message = error.localizedDescription }
+            }
+        }
+    }
+
+    func setEnabled(_ value: Bool, for id: UUID) { change(id) { $0.enabled = value } }
+    func reload(_ id: UUID) { change(id) { $0.enabled = true } }
+    func setPinned(_ value: Bool, for id: UUID) {
+        guard !busy, var entry = entries.first(where: { $0.id == id }) else { return }
+        entry.pinned = value
+        do { try replace(entry) } catch { message = error.localizedDescription }
+    }
+
+    func setAccess(_ access: ExtensionAccess, for id: UUID) {
+        change(id) { $0.access = access }
+    }
+
+    var currentSite: String? {
+        guard let tab = browser?.active, !tab.isPrivate, let url = tab.web.url,
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host, !host.isEmpty else { return nil }
+        return host.lowercased()
+    }
+    var canRun: Bool { currentSite != nil }
+
+    func allowCurrentSite(for id: UUID) {
+        guard let site = currentSite, let url = browser?.active?.web.url,
+              let entry = entries.first(where: { $0.id == id }) else { return }
+        guard entry.hosts.contains(where: { (try? WKWebExtension.MatchPattern(string: $0))?.matches(url) == true }) else {
+            message = "\(entry.name) did not request this website."
+            return
+        }
+        change(id) {
+            $0.access = .selected
+            if !$0.sites.contains(site) { $0.sites.append(site) }
+        }
+    }
+
+    func clearSites(for id: UUID) {
+        change(id) {
+            $0.sites = []
+            $0.access = .onTap
+        }
+    }
+
+    private func offerReload() {
+        reloadOffered = browser?.tabs.contains { !$0.isPrivate && $0.web.url != nil } == true
+    }
+
+    func reloadPages() {
+        for tab in browser?.tabs ?? [] where !tab.isPrivate && tab.web.url != nil {
+            if tab.id == browser?.activeID { tab.reload() }
+            else { tab.needsReload = true }
+        }
+        reloadOffered = false
+    }
+
+    private func load(_ entry: ExtensionEntry, _ package: WKWebExtension) throws {
+        let context = WKWebExtensionContext(for: package)
+        let key = entry.id.uuidString.lowercased()
+        context.uniqueIdentifier = key
+        context.baseURL = URL(string: "webkit-extension://\(key)/")!
+        context.hasAccessToPrivateData = false
+        for permission in package.requestedPermissions {
+            // These APIs have effects outside the selected website.
+            let global = ["tabs", "declarativeNetRequest", "cookies", "webNavigation", "webRequest"]
+            if global.contains(permission.rawValue) && entry.access != .all { continue }
+            if ["nativeMessaging", "webRequestBlocking"].contains(permission.rawValue) { continue }
+            context.setPermissionStatus(.grantedExplicitly, for: permission)
+        }
+        if entry.access != .onTap {
+            for pattern in package.allRequestedMatchPatterns {
+                // Grant only the intersection of requested sites and the user's
+                // choice. Never translate <all_urls> to file: or internal URLs.
+                for scheme in ["http", "https"] {
+                    guard pattern.matchesAllURLs || pattern.scheme == "*" || pattern.scheme == scheme else { continue }
+                    let path = pattern.path ?? "/*"
+                    let hosts = entry.access == .all ? [pattern.host ?? "*"] : entry.sites
+                    for host in hosts {
+                        let narrowed = try WKWebExtension.MatchPattern(scheme: scheme, host: host, path: path)
+                        if entry.access == .all || pattern.matches(narrowed) {
+                            context.setPermissionStatus(.grantedExplicitly, for: narrowed)
+                        }
+                    }
+                }
+            }
+        }
+        try controller.load(context)
+        loaded[entry.id] = context
+    }
+
+    private func unload(_ id: UUID) throws {
+        guard let context = loaded[id] else { return }
+        try controller.unload(context)
+        loaded.removeValue(forKey: id)
+    }
+
+    func remove(_ id: UUID) {
+        guard !busy, let entry = entries.first(where: { $0.id == id }) else { return }
+        do {
+            try unload(id)
+            try save(entries.filter { $0.id != id })
+        } catch {
+            message = error.localizedDescription
+            if entry.enabled && loaded[id] == nil { reload(id) }
+            return
+        }
+        discard(entry.revision.directory)
+        if let old = entry.previous { discard(old.directory) }
+        offerReload()
+        busy = true
+        Task {
+            defer { busy = false }
+            let types = WKWebExtensionController.allExtensionDataTypes
+            let records = await controller.fetchDataRecords(ofTypes: types)
+                .filter { $0.uniqueIdentifier == id.uuidString.lowercased() }
+            if !records.isEmpty { await controller.removeData(ofTypes: types, from: records) }
+        }
+    }
+
+    func run(_ id: UUID) {
+        guard canRun, let tab = browser?.active, !tab.isPrivate, let context = loaded[id] else {
+            message = "Open a regular webpage to run this extension."
+            return
+        }
+        guard let action = context.action(for: tab), action.isEnabled else {
+            message = "There’s no button for this page. For automatic extensions, allow the site under Manage and reload it."
+            return
+        }
+        context.userGesturePerformed(in: tab)
+        context.performAction(for: tab)
+    }
+
+    func options(_ id: UUID) {
+        guard let context = loaded[id], let url = context.optionsPageURL else { return }
+        do { try present(url, in: context) } catch { message = error.localizedDescription }
+    }
+}
+
+private extension ExtensionSource {
+    var isLocal: Bool {
+        if case .file = self { return true }
+        return false
+    }
+}

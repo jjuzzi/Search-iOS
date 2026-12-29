@@ -159,7 +159,7 @@ enum Present {
         top.present(picker, animated: true)
     }
 
-    private static func top() -> UIViewController? {
+    static func top() -> UIViewController? {
         let scene = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive } ?? UIApplication.shared.connectedScenes.first as? UIWindowScene

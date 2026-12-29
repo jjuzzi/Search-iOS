@@ -543,6 +543,22 @@ struct Held: View {
                 }
             }
             card {
+                if #available(iOS 18.4, *), !tab.isPrivate {
+                    item("puzzlepiece.extension", "Extensions") { browser.extensionSheet = true }
+                    line
+                    if !tab.isBlank {
+                        ExtensionPins { entry in
+                            VStack(spacing: 0) {
+                                item("pin.fill", "\(entry.name)") {
+                                    let manager = ExtensionManager.shared
+                                    manager.run(entry.id)
+                                    if manager.message != nil { browser.extensionSheet = true }
+                                }
+                                line
+                            }
+                        }
+                    }
+                }
                 if !tab.isBlank {
                     item("slider.horizontal.3", "Site settings") { browser.siteSheet = true }
                     line
