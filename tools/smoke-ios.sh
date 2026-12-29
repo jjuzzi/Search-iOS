@@ -1,7 +1,11 @@
 #!/bin/bash
-# Run on an ephemeral macOS runner. Use a fresh simulator, never an existing phone.
+# Use a new simulator on this Mac. Leave existing devices and tabs untouched.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+mkdir -p build
+xcrun swiftc -swift-version 5 Sources/ExtensionManifest.swift tools/tests/main.swift -o build/manifest-tests
+build/manifest-tests
 
 # Use the latest installed Pro Max runtime the selected Xcode supports.
 sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
@@ -26,7 +30,38 @@ print(*max(pairs)[2:])
 ' "$sdk")"
 read -r runtime model <<< "$pair"
 sim="$(xcrun simctl create SearchSmoke "$model" "$runtime")"
-trap 'xcrun simctl delete "$sim" || true' EXIT
+server=
+documents=
+diagnostics="$(mktemp -d "$PWD/build/extension-diagnostics.XXXXXX")"
+cleanup() {
+    local result=$?
+    trap - EXIT
+    set +e
+    if [[ -n "$server" ]]; then kill "$server" 2>/dev/null; fi
+    if [[ -n "$documents" && -r "$documents/checks.txt" ]]; then
+        cp "$documents/checks.txt" "$diagnostics/checks.txt"
+    fi
+    if [[ "$result" -ne 0 ]]; then
+        echo "Simulator check failed. Details in $diagnostics"
+        if [[ -e "$diagnostics/checks.txt" ]]; then tail -n 40 "$diagnostics/checks.txt"; fi
+        xcrun simctl io "$sim" screenshot "$diagnostics/Failure.png" 2>/dev/null
+        # Query only this throwaway simulator. Do not export host logs.
+        xcrun simctl spawn "$sim" log show --last 12m --style compact \
+            --predicate 'process == "Search" OR (eventMessage CONTAINS "com.jjuzzi.search" AND (process == "runningboardd" OR process == "SpringBoard"))' \
+            2>&1 | tail -n 300 > "$diagnostics/simulator.log"
+        tail -n 45 "$diagnostics/simulator.log"
+        python3 tools/extension-crash.py "$sim" "$diagnostics" > "$diagnostics/crash.txt"
+        cat "$diagnostics/crash.txt"
+        {
+            if [[ -f "$diagnostics/checks.txt" ]]; then cat "$diagnostics/checks.txt"; fi
+            cat "$diagnostics/crash.txt"
+            tail -n 120 "$diagnostics/simulator.log"
+        } > build/checks.txt
+    fi
+    xcrun simctl delete "$sim" || true
+    exit "$result"
+}
+trap cleanup EXIT
 echo "Testing $model on $runtime"
 # Compile before booting. On Intel runners the simulator and the Swift
 # optimizer would otherwise compete for the same limited CPU and memory.
@@ -57,31 +92,22 @@ launch Browser -welcomed YES -sync YES
 
 documents="$(xcrun simctl get_app_container "$sim" "$app" data)/Documents"
 mkdir -p "$documents" build/www
-echo '<!doctype html><title>Fixture</title><body>Page for extension tests</body>' > build/www/index.html
+cat > build/www/index.html <<'HTML'
+<!doctype html><meta charset="utf-8"><title>Fixture</title>
+<body>Local extension test page
+<script>document.title = new URLSearchParams(location.search).get('visit') || 'Fixture'</script>
+</body>
+HTML
 python3 -m http.server 18743 --bind 127.0.0.1 --directory build/www > build/server.log 2>&1 &
 server=$!
-trap 'kill "$server" || true; xcrun simctl delete "$sim" || true' EXIT
-python3 - "$documents" <<'PY'
-import json, pathlib, stat, sys, zipfile
-d = pathlib.Path(sys.argv[1])
-m = json.dumps(dict(name="Page Marker", version="1.0", manifest_version=3,
-                    host_permissions=["http://*/*"], permissions=["activeTab"],
-                    action={"default_popup":"popup.html"},
-                    content_scripts=[dict(matches=["http://*/*"], js=["marker.js"],run_at="document_end")]))
-for name in ("test", "escape", "link"):
-    with zipfile.ZipFile(d/(name+".zip"), "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("manifest.json", m)
-        z.writestr("marker.js", "document.body.setAttribute('data-search','passed')")
-        z.writestr("popup.html", "<body>Page Marker is running.</body>")
-        if name == "escape":
-            z.writestr("../bad", "invalid")
-        if name == "link":
-            item = zipfile.ZipInfo("link")
-            item.create_system = 3
-            item.external_attr = (stat.S_IFLNK | 0o777) << 16
-            z.writestr(item, "marker.js")
-(d/"broken.zip").write_bytes(b"missing central directory")
-PY
+python3 tools/extension-fixtures.py "$documents"
+for attempt in {1..30}; do
+    kill -0 "$server"
+    if curl --silent --fail --max-time 2 http://127.0.0.1:18743/ | grep -q 'Local extension test page'; then break; fi
+    sleep 1
+done
+kill -0 "$server"
+curl --silent --fail --max-time 2 http://127.0.0.1:18743/ | grep -q 'Local extension test page'
 
 # Download only digest-pinned publisher archives for offline metadata tests.
 # These never run in this job. Network failures don't hide core test results.
@@ -102,14 +128,21 @@ for phase in install restore; do
     result="$(xcrun simctl launch "$sim" "$app" -welcomed YES -extensionSmoke "$phase")"
     echo "$result ($phase)"
     pid="${result##*: }"
-    for i in {1..160}; do
+    [[ "$pid" =~ ^[0-9]+$ ]]
+    for i in {1..210}; do
         sleep 2
-        if ! kill -0 "$pid" || grep -Eq "^(PASS|FAIL) $phase" "$documents/checks.txt" 2>/dev/null; then break; fi
+        if ! kill -0 "$pid" 2>/dev/null; then
+            echo "Search exited during $phase. Collecting the simulator report."
+            exit 1
+        fi
+        if grep -Eq "^(PASS|FAIL) $phase$|^FAIL $phase " "$documents/checks.txt" 2>/dev/null; then break; fi
     done
     sleep 3
     xcrun simctl io "$sim" screenshot "build/Extensions-$phase.png"
     cp "$documents/checks.txt" build/checks.txt
     cat build/checks.txt
-    grep -q "^PASS $phase" build/checks.txt
+    grep -qx "PASS $phase" build/checks.txt
+    kill -0 "$pid"
     xcrun simctl terminate "$sim" "$app"
 done
+echo "Extension installation and restoration passed."

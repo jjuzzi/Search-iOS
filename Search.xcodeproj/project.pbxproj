@@ -12,6 +12,7 @@
 		AB11223344556677889900B4 /* ExtensionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB11223344556677889900F4 /* ExtensionViews.swift */; };
 		AB11223344556677889900B3 /* ExtensionBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB11223344556677889900F3 /* ExtensionBrowser.swift */; };
 		AB11223344556677889900B2 /* ExtensionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB11223344556677889900F2 /* ExtensionManager.swift */; };
+		AB11223344556677889900B7 /* ExtensionManifest.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB11223344556677889900F7 /* ExtensionManifest.swift */; };
 		AB11223344556677889900B1 /* ExtensionPackage.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB11223344556677889900F1 /* ExtensionPackage.swift */; };
 		AB11223344556677889900B0 /* Crx.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB11223344556677889900F0 /* Crx.swift */; };
 		AA11BB22CC33DD44EE550505 /* Settings.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550506 /* Settings.swift */; };
@@ -61,6 +62,7 @@
 		AB11223344556677889900F4 /* ExtensionViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ExtensionViews.swift"; sourceTree = "<group>"; };
 		AB11223344556677889900F3 /* ExtensionBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ExtensionBrowser.swift"; sourceTree = "<group>"; };
 		AB11223344556677889900F2 /* ExtensionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ExtensionManager.swift"; sourceTree = "<group>"; };
+		AB11223344556677889900F7 /* ExtensionManifest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ExtensionManifest.swift"; sourceTree = "<group>"; };
 		AB11223344556677889900F1 /* ExtensionPackage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ExtensionPackage.swift"; sourceTree = "<group>"; };
 		AB11223344556677889900F0 /* Crx.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Crx.swift"; sourceTree = "<group>"; };
 		AA11BB22CC33DD44EE550506 /* Settings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Settings.swift; sourceTree = "<group>"; };
@@ -146,6 +148,7 @@
 				AB11223344556677889900F4 /* ExtensionViews.swift */,
 				AB11223344556677889900F3 /* ExtensionBrowser.swift */,
 				AB11223344556677889900F2 /* ExtensionManager.swift */,
+				AB11223344556677889900F7 /* ExtensionManifest.swift */,
 				AB11223344556677889900F1 /* ExtensionPackage.swift */,
 				AB11223344556677889900F0 /* Crx.swift */,
 				BC52428BD328590F9419F77D /* Views.swift */,
@@ -287,6 +290,7 @@
 				AB11223344556677889900B4 /* ExtensionViews.swift in Sources */,
 				AB11223344556677889900B3 /* ExtensionBrowser.swift in Sources */,
 				AB11223344556677889900B2 /* ExtensionManager.swift in Sources */,
+				AB11223344556677889900B7 /* ExtensionManifest.swift in Sources */,
 				AB11223344556677889900B1 /* ExtensionPackage.swift in Sources */,
 				AB11223344556677889900B0 /* Crx.swift in Sources */,
 				782A0D32A3A35CEF96B045A1 /* Views.swift in Sources */,
@@ -352,7 +356,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) SIDELOAD";
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Sources/Info.plist;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -376,7 +380,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) SIDELOAD";
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Sources/Info.plist;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;

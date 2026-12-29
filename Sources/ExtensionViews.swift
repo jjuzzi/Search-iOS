@@ -40,11 +40,28 @@ struct ExtensionList: View {
                 } label: {
                     Label("Add from Files", systemImage: "folder")
                 }
-                ChromeStoreImport { manager.add(storeLink: $0) }
             } header: {
-                Text("Add an extension")
+                Text("Import an extension")
             } footer: {
                 Text("Choose a web extension ZIP or folder containing manifest.json. Search can’t copy extensions from Safari. Some desktop features may be unavailable on iPhone.")
+            }
+
+            Section {
+                ChromeStoreImport { manager.add(storeLink: $0) }
+                Button {
+                    manager.add(storeLink: ExtensionManager.darkReaderListing)
+                } label: {
+                    HStack {
+                        Label("Dark Reader", systemImage: "moon")
+                        Spacer()
+                        Image(systemName: "arrow.down.circle").accessibilityHidden(true)
+                    }
+                }
+                .accessibilityHint("Download Dark Reader from the Chrome Web Store and review its permissions")
+            } header: {
+                Text("Chrome Web Store")
+            } footer: {
+                Text("Search checks the package signature and listing ID. Extensions that depend on desktop Chrome features may only work in part.")
             }
 
             if !manager.catalog.isEmpty {
@@ -142,7 +159,7 @@ private struct ChromeStoreImport: View {
             Button("Download and Review", action: submit)
                 .disabled(trimmed.isEmpty)
         } label: {
-            Label("Chrome Web Store link", systemImage: "link")
+            Label("Paste a listing link or ID", systemImage: "link")
         }
     }
 
@@ -258,7 +275,7 @@ private struct ExtensionReviewSheet: View {
                 Section {
                     ExtensionIdentity(entry: review.entry)
                 } footer: {
-                    Text("Only install extensions you trust. An extension may read and change information on websites you allow.")
+                    Text("Only install extensions you trust. WebKit checks compatibility when you install. An extension may read and change information on websites you allow.")
                 }
                 Section {
                     Toggle("Allow all requested sites", isOn: $allowAll).tint(.green)
@@ -275,15 +292,19 @@ private struct ExtensionReviewSheet: View {
                     ExtensionPermissions(entry: review.entry)
                 }
                 Section {
-                    Button {
-                        manager.install(access: allowAll ? .all : .onTap)
-                    } label: {
-                        Text(review.updating ? "Update Extension" : "Install Extension")
-                            .fontWeight(.semibold).frame(maxWidth: .infinity)
+                    if manager.busy {
+                        ProgressView("Checking compatibility…").frame(maxWidth: .infinity)
+                    } else {
+                        Button {
+                            manager.install(access: allowAll ? .all : .onTap)
+                        } label: {
+                            Text(review.updating ? "Update Extension" : "Install Extension")
+                                .fontWeight(.semibold).frame(maxWidth: .infinity)
+                        }
                     }
-                    .disabled(manager.busy)
                 }
             }
+            .disabled(manager.busy)
             .navigationTitle("Review Extension")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

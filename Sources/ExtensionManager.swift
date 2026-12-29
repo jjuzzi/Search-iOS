@@ -24,39 +24,16 @@ struct ExtensionRevision: Codable {
     let warnings: [String]
     let hasOptions: Bool
 
-    @available(iOS 18.4, *)
-    @MainActor init(_ package: WKWebExtension, source: ExtensionSource, directory: UUID) throws {
-        guard (2...3).contains(package.manifestVersion), let title = package.displayName, !title.isEmpty,
-              let number = package.version, !number.isEmpty else {
-            throw ExtensionFailure("Choose a web extension with a name, version and Manifest V2 or V3.")
-        }
+    init(_ manifest: ExtensionManifest, source: ExtensionSource, directory: UUID) {
         self.directory = directory
         self.source = source
-        name = String(title.prefix(128))
-        version = String(number.prefix(64))
-        hasOptions = package.hasOptionsPage
-        let required = package.requestedPermissions.map(\.rawValue)
-        permissions = required.sorted()
-        hosts = package.allRequestedMatchPatterns.map(\.string).sorted()
-        optionalPermissions = (package.optionalPermissions.map(\.rawValue)
-            + package.optionalPermissionMatchPatterns.map(\.string)).sorted()
-        var notes: [String] = []
-        let declared = package.manifest["permissions"] as? [String] ?? []
-        if declared.contains("nativeMessaging") { notes.append("Companion apps and native messaging are unavailable.") }
-        if declared.contains("webRequestBlocking") { notes.append("Blocking webRequest listeners are unsupported.") }
-        if package.hasPersistentBackgroundContent { notes.append("iOS can suspend background activity.") }
-        if required.contains("tabs") {
-            notes.append("With all requested sites allowed, this extension can read titles and addresses of all normal tabs.")
-        }
-        if required.contains("declarativeNetRequest") {
-            notes.append("Global blocking rules are available only with all requested sites allowed.")
-        }
-        if !required.contains("activeTab") && !hosts.isEmpty {
-            notes.append("Automatic page changes need site access. Allow a site and reload it to apply them.")
-        }
-        if package.hasOverrideNewTabPage { notes.append("Search keeps its own new tab page.") }
-        notes.append(contentsOf: package.errors.prefix(5).map { $0.localizedDescription })
-        warnings = notes
+        name = manifest.name
+        version = manifest.version
+        hasOptions = manifest.hasOptions
+        permissions = manifest.permissions
+        hosts = manifest.hosts
+        optionalPermissions = manifest.optional
+        warnings = manifest.warnings
     }
 }
 
@@ -94,14 +71,8 @@ struct ExtensionEntry: Codable, Identifiable {
 @available(iOS 18.4, *)
 struct ExtensionReview: Identifiable {
     let entry: ExtensionEntry
-    let package: WKWebExtension
     var updating: Bool { entry.previous != nil }
     var id: UUID { entry.revision.directory }
-}
-
-struct ExtensionFailure: LocalizedError {
-    let errorDescription: String?
-    init(_ text: String) { errorDescription = text }
 }
 
 /// Local to this installation. Extension packages and site permissions never
@@ -117,6 +88,7 @@ final class ExtensionManager: NSObject, ObservableObject {
     @Published var message: String?
     @Published private(set) var pending: ExtensionReview?
     @Published var reloadOffered = false
+    static let darkReaderListing = "https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh"
 
     let catalog = [
         ExtensionOffer(name: "SponsorBlock", version: "6.1.7", source: .publisher(
@@ -132,6 +104,15 @@ final class ExtensionManager: NSObject, ObservableObject {
     private var registry: URL { root.appendingPathComponent("installed.json") }
     private var startup = false
     private var wakeups: [() -> Void] = []
+
+    private var readyForChanges: Bool { !busy && pending == nil }
+
+    // Only emit fixed phase names, never URLs or an extension's contents.
+    private func checkpoint(_ step: String) {
+        #if EXTENSION_TESTS && targetEnvironment(simulator)
+        ExtensionSmoke.checkpoint(step)
+        #endif
+    }
 
     private override init() {
         super.init()
@@ -193,7 +174,7 @@ final class ExtensionManager: NSObject, ObservableObject {
                         throw ExtensionFailure("Startup was interrupted. Enable this extension to try again.")
                     }
                     try Data().write(to: marker)
-                    let package = try await WKWebExtension(resourceBaseURL: directory(entry.revision.directory))
+                    let package = try await openPackage(entry)
                     try load(entry, package)
                 } catch {
                     entry.enabled = false
@@ -239,7 +220,7 @@ final class ExtensionManager: NSObject, ObservableObject {
     }
 
     private func review(replacing id: UUID? = nil, stage: @escaping (URL) async throws -> ExtensionSource) {
-        guard !busy, pending == nil else { return }
+        guard readyForChanges else { return }
         busy = true
         message = nil
         Task {
@@ -247,9 +228,11 @@ final class ExtensionManager: NSObject, ObservableObject {
             let fresh = UUID()
             let destination = directory(fresh)
             do {
+                checkpoint("Staging package")
                 let source = try await stage(destination)
-                let package = try await WKWebExtension(resourceBaseURL: destination)
-                let revision = try ExtensionRevision(package, source: source, directory: fresh)
+                checkpoint("Reading manifest")
+                let manifest = try await ExtensionPackage.inspect(destination)
+                let revision = ExtensionRevision(manifest, source: source, directory: fresh)
                 let previous = entries.first { entry in
                     if let id { return entry.id == id }
                     if source.isLocal { return false }
@@ -264,7 +247,8 @@ final class ExtensionManager: NSObject, ObservableObject {
                 var entry = ExtensionEntry(id: previous?.id ?? UUID(), revision: revision)
                 entry.previous = previous?.revision
                 entry.pinned = previous?.pinned ?? false
-                pending = ExtensionReview(entry: entry, package: package)
+                pending = ExtensionReview(entry: entry)
+                checkpoint("Ready for permission review")
             } catch {
                 discard(fresh)
                 message = error.localizedDescription
@@ -273,33 +257,50 @@ final class ExtensionManager: NSObject, ObservableObject {
     }
 
     func cancelReview() {
-        guard let review = pending else { return }
+        guard !busy, let review = pending else { return }
         pending = nil
         discard(review.id)
     }
 
     func install(access: ExtensionAccess) {
-        guard !busy, let package = pending?.package, var entry = pending?.entry else { return }
+        guard !busy, var entry = pending?.entry else { return }
         entry.access = access
-        commit(entry, package)
-        cancelReview()
+        busy = true
+        Task {
+            defer {
+                busy = false
+                cancelReview()
+            }
+            do {
+                // Finish validation before unloading an existing, working version.
+                let package = try await openPackage(entry)
+                commit(entry, package)
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    private func openPackage(_ entry: ExtensionEntry) async throws -> WKWebExtension {
+        let url = directory(entry.revision.directory)
+        checkpoint("Opening approved package in WebKit")
+        let package = try await WKWebExtension(resourceBaseURL: url)
+        checkpoint("Checking WebKit metadata")
+        guard package.version == entry.version, (2...3).contains(package.manifestVersion) else {
+            throw ExtensionFailure("WebKit could not verify this extension’s version. Install a fresh copy.")
+        }
+        return package
     }
 
     func revert(_ id: UUID) {
-        guard !busy, var entry = entries.first(where: { $0.id == id }), let prior = entry.previous else { return }
-        busy = true
-        Task {
-            defer { busy = false }
-            do {
-                let package = try await WKWebExtension(resourceBaseURL: directory(prior.directory))
-                entry.previous = entry.revision
-                entry.revision = prior
-                entry.sites = []
-                entry.access = .onTap
-                entry.error = nil
-                pending = ExtensionReview(entry: entry, package: package)
-            } catch { message = error.localizedDescription }
-        }
+        guard readyForChanges, var entry = entries.first(where: { $0.id == id }),
+              let prior = entry.previous else { return }
+        entry.previous = entry.revision
+        entry.revision = prior
+        entry.sites = []
+        entry.access = .onTap
+        entry.error = nil
+        pending = ExtensionReview(entry: entry)
     }
 
     private func replace(_ entry: ExtensionEntry) throws {
@@ -334,7 +335,7 @@ final class ExtensionManager: NSObject, ObservableObject {
     }
 
     private func change(_ id: UUID, _ edit: (inout ExtensionEntry) -> Void) {
-        guard !busy, var entry = entries.first(where: { $0.id == id }) else { return }
+        guard readyForChanges, var entry = entries.first(where: { $0.id == id }) else { return }
         edit(&entry)
         entry.error = nil
         if !entry.enabled || loaded[id] != nil {
@@ -344,7 +345,7 @@ final class ExtensionManager: NSObject, ObservableObject {
             Task {
                 defer { busy = false }
                 do {
-                    let package = try await WKWebExtension(resourceBaseURL: directory(entry.revision.directory))
+                    let package = try await openPackage(entry)
                     commit(entry, package)
                 } catch { message = error.localizedDescription }
             }
@@ -354,7 +355,7 @@ final class ExtensionManager: NSObject, ObservableObject {
     func setEnabled(_ value: Bool, for id: UUID) { change(id) { $0.enabled = value } }
     func reload(_ id: UUID) { change(id) { $0.enabled = true } }
     func setPinned(_ value: Bool, for id: UUID) {
-        guard !busy, var entry = entries.first(where: { $0.id == id }) else { return }
+        guard readyForChanges, var entry = entries.first(where: { $0.id == id }) else { return }
         entry.pinned = value
         do { try replace(entry) } catch { message = error.localizedDescription }
     }
@@ -403,12 +404,15 @@ final class ExtensionManager: NSObject, ObservableObject {
     }
 
     private func load(_ entry: ExtensionEntry, _ package: WKWebExtension) throws {
+        checkpoint("Creating extension context")
         let context = WKWebExtensionContext(for: package)
         let key = entry.id.uuidString.lowercased()
         context.uniqueIdentifier = key
         context.baseURL = URL(string: "webkit-extension://\(key)/")!
         context.hasAccessToPrivateData = false
-        for permission in package.requestedPermissions {
+        checkpoint("Applying reviewed permissions")
+        let declared = Set(entry.permissions)
+        for permission in package.requestedPermissions where declared.contains(permission.rawValue) {
             // These APIs have effects outside the selected website.
             let global = ["tabs", "declarativeNetRequest", "cookies", "webNavigation", "webRequest"]
             if global.contains(permission.rawValue) && entry.access != .all { continue }
@@ -416,7 +420,8 @@ final class ExtensionManager: NSObject, ObservableObject {
             context.setPermissionStatus(.grantedExplicitly, for: permission)
         }
         if entry.access != .onTap {
-            for pattern in package.allRequestedMatchPatterns {
+            let reviewed = Set(entry.hosts.compactMap { (try? WKWebExtension.MatchPattern(string: $0))?.string })
+            for pattern in package.allRequestedMatchPatterns where reviewed.contains(pattern.string) {
                 // Grant only the intersection of requested sites and the user's
                 // choice. Never translate <all_urls> to file: or internal URLs.
                 for scheme in ["http", "https"] {
@@ -432,8 +437,10 @@ final class ExtensionManager: NSObject, ObservableObject {
                 }
             }
         }
+        checkpoint("Loading extension into the browser")
         try controller.load(context)
         loaded[entry.id] = context
+        checkpoint("Extension active")
     }
 
     private func unload(_ id: UUID) throws {
@@ -443,7 +450,7 @@ final class ExtensionManager: NSObject, ObservableObject {
     }
 
     func remove(_ id: UUID) {
-        guard !busy, let entry = entries.first(where: { $0.id == id }) else { return }
+        guard readyForChanges, let entry = entries.first(where: { $0.id == id }) else { return }
         do {
             try unload(id)
             try save(entries.filter { $0.id != id })

@@ -31,6 +31,14 @@ enum ExtensionPackage {
     private static let fileLimit = 32 * 1024 * 1024
     private static let itemLimit = 8192
 
+    static func inspect(_ directory: URL) async throws -> ExtensionManifest {
+        let manifest = try readFile(directory.appendingPathComponent("manifest.json"), limit: 2 * 1024 * 1024)
+        return try ExtensionManifest(data: manifest) { locale in
+            let file = directory.appendingPathComponent("_locales/\(locale)/messages.json")
+            return try? readFile(file, limit: 2 * 1024 * 1024)
+        }
+    }
+
     static func stage(file: URL, to destination: URL) async throws -> ExtensionSource {
         guard file.isFileURL else { throw Problem.unsafe }
         let scoped = file.startAccessingSecurityScopedResource()
