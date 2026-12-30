@@ -14,8 +14,10 @@ def make(directory):
         host_permissions=["http://*/*"], action={"default_popup": "popup.html"},
         content_scripts=[dict(matches=["http://*/*"], js=["marker.js"], run_at="document_end")],
     )
-    for name in ("test", "escape", "link", "wrapped", "missing-name", "theme", "empty"):
+    for name in ("test", "second", "escape", "link", "wrapped", "missing-name", "theme", "empty"):
         current = manifest.copy()
+        if name == "second":
+            current["name"] = "Second Marker"
         if name == "missing-name":
             del current["name"]
         if name == "theme":
@@ -25,7 +27,8 @@ def make(directory):
             if name == "empty":
                 continue
             z.writestr(prefix + "manifest.json", json.dumps(current))
-            z.writestr(prefix + "marker.js", "document.body.setAttribute('data-search','passed')")
+            marker = "data-second" if name == "second" else "data-search"
+            z.writestr(prefix + "marker.js", f"document.body.setAttribute('{marker}','passed')")
             z.writestr(prefix + "popup.html", "<!doctype html><title>Extension</title><body>Page Marker is running.</body>")
             if name == "escape":
                 z.writestr("../bad", "invalid")

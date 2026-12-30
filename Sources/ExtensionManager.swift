@@ -43,6 +43,8 @@ struct ExtensionEntry: Codable, Identifiable {
     var previous: ExtensionRevision?
     var enabled = true
     var pinned = false
+    // Optional for backward compatibility: registries written before build 5 lack this key.
+    var privateAccess: Bool? = nil
     var access: ExtensionAccess = .onTap
     var sites: [String] = []
     var error: String?
@@ -101,6 +103,7 @@ final class ExtensionManager: NSObject, ObservableObject {
             "12d656e88777a71b850a0ba3b06ea8f41be9f21d8a071ee8869a2cd1b3162a9b"))
     ]
 
+    lazy var privateWindow = PrivateExtensionWindow(manager: self)
     private var loaded: [UUID: WKWebExtensionContext] = [:]
     private let root = Store.folder.appendingPathComponent("WebExtensions", isDirectory: true)
     private var registry: URL { root.appendingPathComponent("installed.json") }
@@ -189,7 +192,7 @@ final class ExtensionManager: NSObject, ObservableObject {
 
     /// Delay a restored page only for the initial set of enabled extensions.
     func deferWake(_ tab: Tab) -> Bool {
-        guard startup, !tab.isPrivate else { return false }
+        guard startup, !tab.isPrivate || entries.contains(where: { $0.enabled && $0.privateAccess == true }) else { return false }
         wakeups.append { [weak tab] in tab?.wake() }
         return true
     }
@@ -304,6 +307,7 @@ final class ExtensionManager: NSObject, ObservableObject {
         entry.revision = prior
         entry.sites = []
         entry.access = .onTap
+        entry.privateAccess = nil // A different revision must be explicitly trusted again.
         entry.error = nil
         pending = ExtensionReview(entry: entry)
     }
@@ -359,6 +363,9 @@ final class ExtensionManager: NSObject, ObservableObject {
 
     func setEnabled(_ value: Bool, for id: UUID) { change(id) { $0.enabled = value } }
     func reload(_ id: UUID) { change(id) { $0.enabled = true } }
+    func setPrivateAccess(_ value: Bool, for id: UUID) {
+        change(id) { $0.privateAccess = value }
+    }
     func setPinned(_ value: Bool, for id: UUID) {
         guard readyForChanges, var entry = entries.first(where: { $0.id == id }) else { return }
         entry.pinned = value
@@ -374,7 +381,20 @@ final class ExtensionManager: NSObject, ObservableObject {
               ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host, !host.isEmpty else { return nil }
         return host.lowercased()
     }
-    var canRun: Bool { currentSite != nil }
+    private var activeWebTab: Tab? {
+        guard let tab = browser?.active, let url = tab.web.url,
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { return nil }
+        return tab
+    }
+    var canRun: Bool { entries.contains { canRun($0.id) } }
+    func canRun(_ id: UUID) -> Bool {
+        guard let tab = activeWebTab, let context = loaded[id] else { return false }
+        return !tab.isPrivate || context.hasAccessToPrivateData
+    }
+    func canRun(in context: WKWebExtensionContext) -> Bool {
+        guard let tab = activeWebTab, controller.extensionContexts.contains(where: { $0 === context }) else { return false }
+        return !tab.isPrivate || context.hasAccessToPrivateData
+    }
 
     func allowCurrentSite(for id: UUID) {
         guard let site = currentSite, let url = browser?.active?.web.url,
@@ -397,11 +417,11 @@ final class ExtensionManager: NSObject, ObservableObject {
     }
 
     private func offerReload() {
-        reloadOffered = browser?.tabs.contains { !$0.isPrivate && $0.web.url != nil } == true
+        reloadOffered = browser?.tabs.contains { $0.web.url != nil } == true
     }
 
     func reloadPages() {
-        for tab in browser?.tabs ?? [] where !tab.isPrivate && tab.web.url != nil {
+        for tab in browser?.tabs ?? [] where tab.web.url != nil {
             if tab.id == browser?.activeID { tab.reload() }
             else { tab.needsReload = true }
         }
@@ -414,7 +434,7 @@ final class ExtensionManager: NSObject, ObservableObject {
         let key = entry.id.uuidString.lowercased()
         context.uniqueIdentifier = key
         context.baseURL = URL(string: "webkit-extension://\(key)/")!
-        context.hasAccessToPrivateData = false
+        context.hasAccessToPrivateData = entry.privateAccess == true
         checkpoint("Applying reviewed permissions")
         let declared = Set(entry.permissions)
         for permission in package.requestedPermissions where declared.contains(permission.rawValue) {
@@ -478,8 +498,8 @@ final class ExtensionManager: NSObject, ObservableObject {
     }
 
     func run(_ id: UUID) {
-        guard canRun, let tab = browser?.active, !tab.isPrivate, let context = loaded[id] else {
-            message = "Open a regular webpage to run this extension."
+        guard canRun(id), let tab = activeWebTab, let context = loaded[id] else {
+            message = "Open a webpage where this extension is allowed. Private tabs require separate permission."
             return
         }
         guard let action = context.action(for: tab), action.isEnabled else {
@@ -492,6 +512,10 @@ final class ExtensionManager: NSObject, ObservableObject {
 
     func options(_ id: UUID) {
         guard let context = loaded[id], let url = context.optionsPageURL else { return }
+        guard browser?.active?.isPrivate != true || context.hasAccessToPrivateData else {
+            message = "This extension is not allowed in private tabs."
+            return
+        }
         do { try present(url, in: context) } catch { message = error.localizedDescription }
     }
 }

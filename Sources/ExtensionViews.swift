@@ -8,8 +8,7 @@ struct ExtensionPins<Row: View>: View {
     let row: (ExtensionEntry) -> Row
 
     private var pinned: [ExtensionEntry] {
-        guard manager.canRun else { return [] }
-        return manager.entries.filter { $0.enabled && $0.pinned && $0.error == nil }
+        manager.entries.filter { $0.enabled && $0.pinned && $0.error == nil && manager.canRun($0.id) }
     }
 
     var body: some View {
@@ -83,7 +82,7 @@ struct ExtensionList: View {
                 } header: {
                     Text("Safari web extensions")
                 } footer: {
-                    Text("Download directly from the developer and review permissions before installing. Extensions stay off in private tabs.")
+                    Text("Download directly from the developer and review permissions before installing. Extensions are off in private tabs by default. You can allow individual extensions under Manage.")
                 }
             }
         }
@@ -120,7 +119,7 @@ struct ExtensionList: View {
                 .padding().frame(maxWidth: .infinity).background(.regularMaterial)
         } else if manager.reloadOffered {
             VStack(spacing: 6) {
-                Text("Reload regular tabs to apply changes. Unsaved work may be lost.")
+                Text("Reload pages to apply extension changes, including private tabs. Unsaved work may be lost.")
                     .font(.footnote).multilineTextAlignment(.center)
                 HStack(spacing: 24) {
                     Button("Later") { manager.reloadOffered = false }
@@ -176,6 +175,7 @@ private struct InstalledExtension: View {
     let entry: ExtensionEntry
     let replace: () -> Void
     @State private var removing = false
+    @State private var confirmingPrivate = false
 
     var body: some View {
         Section {
@@ -189,7 +189,7 @@ private struct InstalledExtension: View {
             if let error = entry.error {
                 Label(error, systemImage: "exclamationmark.triangle").font(.callout)
             }
-            if entry.enabled, manager.canRun {
+            if entry.enabled, manager.canRun(entry.id) {
                 Button {
                     manager.run(entry.id)
                 } label: {
@@ -202,6 +202,20 @@ private struct InstalledExtension: View {
                     get: { entry.pinned },
                     set: { manager.setPinned($0, for: entry.id) }
                 )).tint(.green)
+                Toggle("Allow in Private Tabs", isOn: Binding(
+                    get: { entry.privateAccess == true },
+                    set: { value in
+                        if value { confirmingPrivate = true }
+                        else { manager.setPrivateAccess(false, for: entry.id) }
+                    }
+                ))
+                .tint(.green)
+                .confirmationDialog("Allow \(entry.name) in private tabs?", isPresented: $confirmingPrivate, titleVisibility: .visible) {
+                    Button("Allow in Private Tabs") { manager.setPrivateAccess(true, for: entry.id) }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("This extension may read and change permitted private webpages and may save or share browsing activity. Search does not save private history. Reload open pages after changing this setting.")
+                }
                 if entry.hasOptions, entry.enabled {
                     Button("Extension Options") { manager.options(entry.id) }
                 }

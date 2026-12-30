@@ -543,7 +543,7 @@ struct Held: View {
                 }
             }
             card {
-                if #available(iOS 18.4, *), !tab.isPrivate {
+                if #available(iOS 18.4, *) {
                     item("puzzlepiece.extension", "Extensions") { browser.extensionSheet = true }
                     line
                     if !tab.isBlank {

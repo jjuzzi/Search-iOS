@@ -19,7 +19,7 @@ It uses **WebKit**, the engine every iPhone already has. It is not a copy of the
 - **Swipe the pill up** for every tab: pinned pages as letters at the top, one line for each of the others. Swipe a line away to close it.
 - **Hold the pill** for the rest: back and forward, reload, share, find on page, reading mode, ads on or off for the site, pin.
 - **Ads and trackers are blocked before they load.** On by default, off per site if something breaks.
-- **Private tabs** keep their own cookies and leave nothing behind.
+- **Private tabs** keep their own nonpersistent cookie store and are not saved by Search. Web extensions are disabled in private tabs by default; explicitly allow a trusted extension under Extensions → Manage → Allow in Private Tabs (the extension may retain its own data).
 
 ## What it doesn't do
 

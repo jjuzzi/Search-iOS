@@ -146,7 +146,7 @@ enum ExtensionSmoke {
                 manager.install(access: .onTap)
                 try await wait { !manager.busy }
                 guard let installed = manager.entries.first else { throw Failure(manager.message ?? "No installation") }
-                try check(installed.enabled, "Installed \(installed.name)")
+                try check(installed.enabled && installed.privateAccess != true, "Installed \(installed.name) with private access off")
                 try await visit(home, injected: false, "No access by default")
                 manager.allowCurrentSite(for: installed.id)
                 try await wait { !manager.busy }
@@ -156,13 +156,67 @@ enum ExtensionSmoke {
                 Shield.shared.apply(to: browser.tabs.map { $0.web.configuration.userContentController })
                 try await visit(home, injected: true, "Allowed site without Shield")
                 try await visit(other, injected: false, "Unapproved site")
+                // A second real content script remains disallowed while the first is granted.
+                manager.add(file: documents.appendingPathComponent("second.zip"))
+                try await wait { !manager.busy }
+                manager.install(access: .all)
+                try await wait { !manager.busy }
+                guard let second = manager.entries.first(where: { $0.name == "Second Marker" }) else {
+                    throw Failure("Missing second marker")
+                }
+                func contextFor(_ id: UUID) throws -> WKWebExtensionContext {
+                    guard let context = manager.controller.extensionContexts.first(where: { $0.uniqueIdentifier == id.uuidString.lowercased() }) else {
+                        throw Failure("Missing context")
+                    }
+                    return context
+                }
                 browser.newTab(private: true)
-                try await visit(home, injected: false, "Private page")
-                try check(!manager.canRun && browser.active?.web.configuration.webExtensionController == nil,
-                          "Private tab isolated")
-                guard let context = manager.controller.extensionContexts.first else { throw Failure("Missing context") }
-                try check(browser.activeTab(for: context) == nil && browser.tabs(for: context).count == 1 &&
-                          !context.hasAccessToPrivateData, "No private tab in extension queries")
+                try await visit(home, injected: false, "Private page denied by default")
+                guard let privateTab = browser.active else { throw Failure("Missing private tab") }
+                let denied = try contextFor(installed.id)
+                guard let normalTab = browser.tabs.first(where: { !$0.isPrivate }) else { throw Failure("Missing normal tab") }
+                try check(normalTab.web.configuration.websiteDataStore !== privateTab.web.configuration.websiteDataStore &&
+                          normalTab.web.configuration.userContentController !== privateTab.web.configuration.userContentController,
+                          "Private and normal cookie stores and content controllers are distinct")
+                try check(!manager.canRun && !privateTab.web.configuration.websiteDataStore.isPersistent &&
+                          privateTab.web.configuration.webExtensionController === manager.controller,
+                          "Private tab uses isolated nonpersistent store")
+                try check(browser.activeTab(for: denied) == nil && browser.tabs(for: denied).count == 1 &&
+                          !denied.hasAccessToPrivateData && privateTab.webView(for: denied) == nil &&
+                          privateTab.window(for: denied) == nil &&
+                          manager.webExtensionController(manager.controller, openWindowsFor: denied).count == 1 && denied.openTabs.count == 1,
+                          "No private tab in unapproved extension queries")
+                manager.setPrivateAccess(true, for: installed.id)
+                try await wait { !manager.busy }
+                let allowed = try contextFor(installed.id)
+                let otherContext = try contextFor(second.id)
+                try check(allowed.hasAccessToPrivateData && !otherContext.hasAccessToPrivateData &&
+                          manager.canRun(installed.id) && !manager.canRun(second.id) &&
+                          privateTab.webView(for: allowed) === privateTab.web &&
+                          privateTab.webView(for: otherContext) == nil &&
+                          manager.privateWindow.isPrivate(for: allowed) &&
+                          manager.privateWindow.tabs(for: allowed).count == 1 &&
+                          manager.privateWindow.tabs(for: otherContext).isEmpty &&
+                          manager.webExtensionController(manager.controller, openWindowsFor: allowed).count == 2 &&
+                          manager.webExtensionController(manager.controller, openWindowsFor: otherContext).count == 1,
+                          "Only explicitly approved extension can access private tabs")
+                try await visit(home, injected: true, "Private page after explicit grant")
+                try check(allowed.openTabs.count == 2 && otherContext.openTabs.count == 1,
+                          "WebKit tab inventory excludes private tabs for unapproved extension")
+                let secondMarker = try await privateTab.web.evaluateJavaScript("document.body.getAttribute('data-second') || '-'")
+                try check(secondMarker as? String == "-", "Other extension did not inject on private page")
+                try await visit(other, injected: false, "Private grant does not expand selected website access")
+                manager.setPrivateAccess(false, for: installed.id)
+                try await wait { !manager.busy }
+                let revoked = try contextFor(installed.id)
+                try check(!revoked.hasAccessToPrivateData && privateTab.webView(for: revoked) == nil,
+                          "Private access revoked")
+                try await visit(home, injected: false, "Private page after revocation")
+                manager.setPrivateAccess(true, for: installed.id)
+                try await wait { !manager.busy }
+                try await visit(home, injected: true, "Private grant re-enabled")
+                manager.remove(second.id)
+                try await wait { !manager.busy }
                 if let normal = browser.tabs.first(where: { !$0.isPrivate }) { browser.select(normal) }
                 try await visit(home, injected: true, "Normal tab still active")
                 manager.reloadOffered = false
@@ -170,8 +224,16 @@ enum ExtensionSmoke {
                 browser.extensionSheet = true
             } else {
                 guard let entry = manager.entries.first else { throw Failure("Lost extension on relaunch") }
-                try check(entry.enabled && entry.pinned, "Restored preferences")
+                try check(entry.enabled && entry.pinned && entry.privateAccess == true, "Restored preferences including private opt-in")
+                try check(!browser.tabs.contains(where: \.isPrivate), "Private tabs not restored")
                 try await visit(home, injected: true, "Restored site grant")
+                browser.newTab(private: true)
+                try await visit(home, injected: true, "Restored private opt-in on new private tab")
+                manager.setPrivateAccess(false, for: entry.id)
+                try await wait { !manager.busy }
+                try await visit(home, injected: false, "Private access disabled after relaunch")
+                if let normal = browser.tabs.first(where: { !$0.isPrivate }) { browser.select(normal) }
+                try await visit(home, injected: true, "Normal page after private opt-out")
                 manager.setEnabled(false, for: entry.id)
                 try await wait { !manager.busy }
                 try await visit(home, injected: false, "Disabled")

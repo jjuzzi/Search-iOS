@@ -202,8 +202,12 @@ final class Tab: NSObject, ObservableObject, Identifiable {
         self.key = key
         let config = configuration ?? Web.configuration(private: isPrivate)
         if #available(iOS 18.4, *) {
-            config.webExtensionController = isPrivate || !config.websiteDataStore.isPersistent
-                ? nil : ExtensionManager.shared.controller
+            // WebKit uses each context's explicit private-access grant and a
+            // nonpersistent data store to isolate private pages. The controller
+            // must be attached at WKWebView creation, even before a grant.
+            if isPrivate && config.websiteDataStore.isPersistent { config.websiteDataStore = Web.privateStore }
+            config.webExtensionController = isPrivate || config.websiteDataStore.isPersistent
+                ? ExtensionManager.shared.controller : nil
         }
         web = PageView(frame: .zero, configuration: config)
         super.init()
