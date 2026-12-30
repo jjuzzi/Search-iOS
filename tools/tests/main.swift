@@ -27,6 +27,10 @@ let legacy = try parse(#"""
 """#)
 check(legacy.permissions == ["tabs"] && legacy.hosts == ["<all_urls>", "https://*.example.com/*"], "Manifest V2 host syntax")
 check(legacy.hasOptions && legacy.warnings.count >= 3, "Legacy background and absent description reported")
+let desktop = try parse(#"{"manifest_version":3,"name":"Desktop only","version":"1","description":"test","permissions":["identity","contextMenus","webRequest","webRequestBlocking"]}"#)
+check(desktop.warnings.contains(where: { $0.contains("identity") }) &&
+      desktop.warnings.contains(where: { $0.contains("context menus") }) &&
+      desktop.warnings.contains(where: { $0.contains("webRequest") }), "Desktop-only API compatibility notes")
 let localized = try ExtensionManifest(data: Data(#"{"manifest_version":3,"name":"__MSG_name__","version":"1","default_locale":"en_US"}"#.utf8)) {
     check($0 == "en_US", "Safe default locale")
     return Data(#"{"Name":{"message":"Localized extension"}}"#.utf8)

@@ -32,3 +32,9 @@ Open `Search.xcodeproj` in Xcode 26 or later and run the `Search` scheme. iOS 18
 ## License
 
 [MIT](LICENSE). © 2026 Office Commun.
+
+### Search sideload additions
+
+- Download Center in Settings: individual progress, Quick Look, share/export, and history with local files retained when history is cleared. Retry and resume depend on WebKit/source support during the current launch. Private-session rows and request details are never stored in history.
+- Hold a link to open in a focused new tab or in the background. Hold a main-frame image to save, copy, share or search it with Google Lens. Google receives the selected pixels or explicitly chosen public image address only after confirmation. Direct Lens routes may change; manual upload via Google Images is available as a fallback.
+- Extensions: runtime status, background check, current-page permission diagnostics, and controlled fixture tests. Safari/Chrome packages are not universally compatible; a loaded extension does not prove all features work.

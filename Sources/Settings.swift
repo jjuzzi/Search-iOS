@@ -29,6 +29,14 @@ struct Settings: View {
                 }
 
                 Section {
+                    NavigationLink {
+                        DownloadCenter(privateMode: browser.active?.isPrivate == true)
+                    } label: {
+                        Label("Downloads", systemImage: "arrow.down.circle")
+                    }
+                }
+
+                Section {
                     Picker("Search with", selection: $prefs.engine) {
                         ForEach(Engine.allCases) { engine in
                             Text(engine.title).tag(engine)

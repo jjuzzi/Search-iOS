@@ -70,7 +70,7 @@ struct PeekView: View {
         VStack(spacing: 0) {
             row("Open in New Tab", "plus.square.on.square") { browser.keepPeek(behind: false) }
             Divider().opacity(0.5)
-            row("Open Behind", "square.on.square") { browser.keepPeek(behind: true) }
+            row("Open in Background", "square.on.square") { browser.keepPeek(behind: true) }
             Divider().opacity(0.5)
             row("Copy Link", "link") {
                 UIPasteboard.general.url = peek.url

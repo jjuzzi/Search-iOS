@@ -94,10 +94,13 @@ documents="$(xcrun simctl get_app_container "$sim" "$app" data)/Documents"
 mkdir -p "$documents" build/www
 cat > build/www/index.html <<'HTML'
 <!doctype html><meta charset="utf-8"><title>Fixture</title>
-<body>Local extension test page
-<script>document.title = new URLSearchParams(location.search).get('visit') || 'Fixture'</script>
+<body style="background:white;color:black">Local extension test page
+<script>const token = new URLSearchParams(location.search).get('visit') || 'Fixture'; document.title = token;
+const probe = document.createElement('script'); probe.src = '/search-extension-probe.js?visit=' + encodeURIComponent(token); document.body.appendChild(probe);</script>
 </body>
 HTML
+printf '%s\n' "document.body.setAttribute('data-rule-probe','loaded')" > build/www/search-extension-probe.js
+printf 'Search download fixture\n' > build/www/download-fixture.bin
 python3 -m http.server 18743 --bind 127.0.0.1 --directory build/www > build/server.log 2>&1 &
 server=$!
 python3 tools/extension-fixtures.py "$documents"

@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import Combine
+import Photos
 
 // Everything the app knows: which tabs exist, which one is showing, and what is
 // summoned over it.
@@ -277,7 +278,7 @@ final class Browser: NSObject, ObservableObject {
         tabs.removeAll { $0.id == here.id }
         here.close()
         if here.isPrivate, !tabs.contains(where: \.isPrivate) {
-            Web.forgetPrivate()
+            Downloads.shared.privateSessionEnded(); Web.forgetPrivate()
             locked = false
         }
     }
@@ -320,7 +321,7 @@ final class Browser: NSObject, ObservableObject {
         tab.close()
         tabs.remove(at: index)
         // The last private tab gone: its cookie jar goes with it.
-        if tab.isPrivate, !tabs.contains(where: \.isPrivate) { Web.forgetPrivate() }
+        if tab.isPrivate, !tabs.contains(where: \.isPrivate) { Downloads.shared.privateSessionEnded(); Web.forgetPrivate() }
         if tabs.isEmpty {
             activeID = nil
             newTab()
@@ -378,7 +379,7 @@ final class Browser: NSObject, ObservableObject {
         for tab in going.reversed() { bury(tab) }
         for tab in going { tab.close() }
         tabs.removeAll { $0.pin == nil }
-        Web.forgetPrivate()
+        Downloads.shared.privateSessionEnded(); Web.forgetPrivate()
         locked = false
         activeID = nil
         newTab()
@@ -392,7 +393,7 @@ final class Browser: NSObject, ObservableObject {
         let going = tabs.filter { $0.pin == nil }
         for tab in going { tab.close() }
         tabs.removeAll { $0.pin == nil }
-        Web.forgetPrivate()
+        Downloads.shared.privateSessionEnded(); Web.forgetPrivate()
         locked = false
         history.forget()
         Favicons.shared.forgetAll()
@@ -499,9 +500,14 @@ final class Browser: NSObject, ObservableObject {
         tab.web.navigationDelegate = self
         tab.web.uiDelegate = self
         if !tab.web.gestureRecognizers.orEmpty.contains(where: { $0 is Peeker }) {
-            tab.web.addGestureRecognizer(Peeker { [weak self, weak tab] url in
-                guard let self, let tab, self.peek == nil, self.zapping == nil, self.tabs.contains(tab) else { return }
-                self.peek(url, from: tab)
+            tab.web.addGestureRecognizer(Peeker { [weak self, weak tab] target in
+                guard let self, let tab, self.peek == nil, self.zapping == nil,
+                      self.activeID == tab.id, self.tabs.contains(tab) else { return }
+                if target.hasImage {
+                    self.imageMenu(target, from: tab)
+                } else if let url = target.link {
+                    self.peek(url, from: tab)
+                }
             })
         }
         if !tab.web.gestureRecognizers.orEmpty.contains(where: { $0 is Swiper }) {
@@ -650,10 +656,13 @@ final class Browser: NSObject, ObservableObject {
         cover(kept)
         if behind {
             Feel.tick()
-            say(String(localized: "Opened behind"))
+            say(String(localized: "Opened in background"))
         } else {
             active?.capture()
             activeID = kept.id
+            editing = false
+            holding = false
+            showingTabs = false
             chrome.unfold(animated: false)
         }
         // At once: the page is already where it will stay, full screen.
@@ -675,20 +684,23 @@ final class Browser: NSObject, ObservableObject {
     }
 
     @discardableResult
-    func open(_ url: URL, private: Bool, behind: Bool) -> Tab {
+    func open(_ url: URL, private: Bool, behind: Bool, request: URLRequest? = nil) -> Tab {
         let tab = `private`
             ? Tab(configuration: Web.configuration(private: true), isPrivate: true)
             : Tab()
         prepare(tab)
         let here = activeIndex.map { $0 + 1 } ?? tabs.count
         tabs.insert(tab, at: min(here, tabs.count))
-        tab.go(to: url)
+        tab.go(to: request ?? URLRequest(url: url))
         if behind {
             Feel.tick()
-            say(String(localized: "Opened behind"))
+            say(String(localized: "Opened in background"))
         } else {
             active?.capture()
             activeID = tab.id
+            editing = false
+            holding = false
+            showingTabs = false
             chrome.unfold(animated: false)
         }
         remember()
@@ -1060,7 +1072,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        Downloads.shared.take(download, from: self)
+        Downloads.shared.take(download, from: self, web: webView)
         // A tab that only ever held the download has nothing to show: it
         // goes, and the page that offered the file is in front again.
         if let tab = tabs.first(where: { $0.web === webView }), webView.backForwardList.currentItem == nil {
@@ -1069,7 +1081,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        Downloads.shared.take(download, from: self)
+        Downloads.shared.take(download, from: self, web: webView)
     }
 
     /// Holding a link: open it in a new tab here or behind, copy it, share it.
@@ -1078,18 +1090,21 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
         contextMenuConfigurationForElement element: WKContextMenuElementInfo,
         completionHandler: @escaping @MainActor (UIContextMenuConfiguration?) -> Void
     ) {
-        guard let url = element.linkURL else {
-            completionHandler(nil)
+        guard let url = element.linkURL, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
+            // Do not replace native actions for non-web links or image-only elements.
+            completionHandler(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { suggested in
+                UIMenu(children: suggested)
+            })
             return
         }
         let isPrivate = !webView.configuration.websiteDataStore.isPersistent
         // No preview of our own: WebKit shows the page itself above the menu.
-        let menu = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-            UIMenu(children: [
+        let menu = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { suggested in
+            var items: [UIMenuElement] = [
                 UIAction(title: String(localized: "Open in New Tab"), image: UIImage(systemName: "plus.square.on.square")) { [weak self] _ in
                     self?.open(url, private: isPrivate, behind: false)
                 },
-                UIAction(title: String(localized: "Open Behind"), image: UIImage(systemName: "square.on.square")) { [weak self] _ in
+                UIAction(title: String(localized: "Open in Background"), image: UIImage(systemName: "square.on.square")) { [weak self] _ in
                     self?.open(url, private: isPrivate, behind: true)
                 },
                 UIAction(title: String(localized: "Copy Link"), image: UIImage(systemName: "link")) { _ in
@@ -1098,7 +1113,11 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
                 UIAction(title: String(localized: "Share…"), image: UIImage(systemName: "square.and.arrow.up")) { _ in
                     Present.share([url])
                 },
-            ])
+            ]
+            if !suggested.isEmpty {
+                items.append(UIMenu(title: String(localized: "More Actions"), children: suggested))
+            }
+            return UIMenu(children: items)
         }
         completionHandler(menu)
     }
@@ -1368,42 +1387,477 @@ enum Session {
 }
 
 
-/// A web link held on a page: found under the finger, then handed on to be
-/// peeked. iOS's own link menu is kept off web links (see the page's style),
-/// so this is the only thing a hold on one does.
-final class Peeker: UILongPressGestureRecognizer, UIGestureRecognizerDelegate {
-    private let found: (URL) -> Void
+/// A link or image held on the page. The isolated content world retains the
+/// exact image element and source for the duration of this interaction only.
+struct HeldElement {
+    let token: String
+    let link: URL?
+    let image: URL?
+    let hasImage: Bool
+    let point: CGPoint
+}
 
-    init(found: @escaping (URL) -> Void) {
+@MainActor
+final class Peeker: UILongPressGestureRecognizer, UIGestureRecognizerDelegate {
+    private let found: (HeldElement) -> Void
+
+    init(found: @escaping (HeldElement) -> Void) {
         self.found = found
         super.init(target: nil, action: nil)
         minimumPressDuration = 0.4
+        cancelsTouchesInView = false
         delegate = self
         addTarget(self, action: #selector(held))
     }
+
+    fileprivate static let probe = """
+    const e = document.elementFromPoint(x - window.scrollX, y - window.scrollY);
+    const a = e && e.closest && e.closest('a[href]');
+    const img = e && e.closest && e.closest('img');
+    const src = img && (img.currentSrc || img.src);
+    // Keep only one image per gesture, and never transmit anything on hold.
+    const hasImage = !!(/^https?:$/.test(location.protocol) && src && /^(https?:|data:|blob:)/i.test(src));
+    globalThis.__searchHeldImage = hasImage ? { token: token, img: img, src: src } : null;
+    return {
+      link: a && /^https?:/i.test(a.href) ? a.href : '',
+      image: hasImage && /^https?:/i.test(src) && src.length < 8000 ? src : '',
+      hasImage: hasImage
+    };
+    """
 
     @objc private func held() {
         guard state == .began, let web = view as? WKWebView else { return }
         let scroll = web.scrollView
         let at = location(in: scroll)
         let zoom = max(0.01, scroll.zoomScale)
-        let x = at.x / zoom, y = at.y / zoom
-        let probe = """
-        (function (x, y) {
-          var e = document.elementFromPoint(x - window.scrollX, y - window.scrollY);
-          var a = e && e.closest && e.closest('a[href]');
-          return a && /^https?:/.test(a.href) ? a.href : null;
-        })(\(x), \(y))
-        """
-        web.evaluateJavaScript(probe) { [found] result, _ in
-            guard let raw = result as? String, let url = URL(string: raw) else { return }
-            found(url)
+        let point = location(in: web)
+        let token = UUID().uuidString
+        web.callAsyncJavaScript(Self.probe, arguments: ["x": at.x / zoom, "y": at.y / zoom, "token": token],
+                                in: nil, in: .defaultClient) { [found] result in
+            guard case .success(let value) = result, let values = value as? [String: Any] else { return }
+            func webURL(_ key: String) -> URL? {
+                guard let raw = values[key] as? String, !raw.isEmpty,
+                      let url = URL(string: raw), let host = url.host, !host.isEmpty,
+                      ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+                return url
+            }
+            let link = webURL("link")
+            let image = webURL("image")
+            let hasImage = values["hasImage"] as? Bool == true
+            guard link != nil || hasImage else { return }
+            found(HeldElement(token: token, link: link, image: image, hasImage: hasImage, point: point))
         }
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 }
+
+/// Google's own Chromium image-search form uses these URL and file upload
+/// routes. The service is not a public versioned API; if it rejects a request,
+/// the user can still save the image and open Google Images to upload manually.
+@MainActor
+enum GoogleImageSearch {
+    static let home = URL(string: "https://images.google.com/")!
+    static let maxBytes = 20 * 1024 * 1024
+
+    static func byAddress(_ image: URL) -> URL? {
+        guard ["http", "https"].contains(image.scheme?.lowercased() ?? ""),
+              image.user == nil, image.password == nil, let host = image.host, publicAddressHost(host),
+              image.absoluteString.utf8.count <= 2000 else { return nil }
+        var endpoint = URLComponents(string: "https://lens.google.com/v3/upload")!
+        endpoint.queryItems = [
+            URLQueryItem(name: "url", value: image.absoluteString),
+            URLQueryItem(name: "ep", value: "cntpubu"),
+            URLQueryItem(name: "hl", value: Locale.current.identifier)
+        ]
+        // HTML GET forms treat a literal plus as a space; preserve signed and
+        // other exact image addresses rather than mutating their query strings.
+        endpoint.percentEncodedQuery = endpoint.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return endpoint.url
+    }
+
+    // Do not send obvious intranet, loopback or private IP image addresses
+    // to Google. The selected image pixels or manual upload remain available.
+    private static func publicAddressHost(_ raw: String) -> Bool {
+        let host = raw.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard host.contains("."), !host.contains(":"),
+              ![".localhost", ".local", ".internal", ".home.arpa", ".test", ".invalid"].contains(where: { host.hasSuffix($0) }) else { return false }
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        if parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) {
+            let a = parts[0], b = parts[1]
+            if a == 0 || a == 10 || a == 127 || a >= 224 ||
+                (a == 169 && b == 254) || (a == 172 && (16...31).contains(b)) ||
+                (a == 192 && b == 168) || (a == 100 && (64...127).contains(b)) { return false }
+        }
+        return true
+    }
+
+    static func upload(_ image: UIImage) -> URLRequest? {
+        // Upload only the selected image's pixels (no URL, page contents,
+        // cookies or metadata). Downsample very large originals for Lens.
+        let side = max(image.size.width, image.size.height)
+        guard side > 0 else { return nil }
+        let scale = min(1, 2048 / side)
+        let size = CGSize(width: max(1, image.size.width * scale),
+                          height: max(1, image.size.height * scale))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let clean = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        guard let data = clean.jpegData(compressionQuality: 0.92), data.count <= maxBytes else { return nil }
+        let boundary = "SearchImage-" + UUID().uuidString
+        let endpoint = URL(string: "https://lens.google.com/v3/upload?ep=cntpubb")!
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"encoded_image\"; filename=\"image.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8)
+        body.append(data)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        request.httpBody = body
+        return request
+    }
+}
+
+@MainActor
+private extension Browser {
+    enum HeldImageAction: Equatable { case save, copy, share, search }
+
+    func imageMenu(_ target: HeldElement, from tab: Tab) {
+        guard let presenter = Present.top() else { return }
+        let sheet = UIAlertController(title: String(localized: "Image"), message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: String(localized: "Search Image with Google Lens"), style: .default) { [weak self, weak tab] _ in
+            guard let self, let tab else { return }
+            self.confirmImageSearch(target, from: tab)
+        })
+        if let link = target.link {
+            sheet.addAction(UIAlertAction(title: String(localized: "Open in New Tab"), style: .default) { [weak self] _ in
+                self?.open(link, private: tab.isPrivate, behind: false)
+            })
+            sheet.addAction(UIAlertAction(title: String(localized: "Open in Background"), style: .default) { [weak self] _ in
+                self?.open(link, private: tab.isPrivate, behind: true)
+            })
+            sheet.addAction(UIAlertAction(title: String(localized: "Copy Link"), style: .default) { _ in
+                UIPasteboard.general.url = link
+            })
+        }
+        if let image = target.image {
+            sheet.addAction(UIAlertAction(title: String(localized: "Open Image in New Tab"), style: .default) { [weak self] _ in
+                self?.open(image, private: tab.isPrivate, behind: false)
+            })
+            sheet.addAction(UIAlertAction(title: String(localized: "Copy Image Address"), style: .default) { _ in
+                UIPasteboard.general.url = image
+            })
+        }
+        let actions: [(String, HeldImageAction)] = [
+            (String(localized: "Save to Photos"), .save),
+            (String(localized: "Copy Image"), .copy),
+            (String(localized: "Share Image…"), .share)
+        ]
+        for (title, action) in actions {
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self, weak tab] _ in
+                guard let self, let tab else { return }
+                self.performImageAction(action, target: target, from: tab)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        sheet.popoverPresentationController?.sourceView = tab.web
+        sheet.popoverPresentationController?.sourceRect = CGRect(origin: target.point, size: CGSize(width: 1, height: 1))
+        presenter.present(sheet, animated: true)
+    }
+
+    func confirmImageSearch(_ target: HeldElement, from tab: Tab) {
+        // Wait for the action sheet's dismissal before presenting confirmation.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self, weak tab] in
+            guard let self, let tab, self.tabs.contains(tab), let presenter = Present.top() else { return }
+            let alert = UIAlertController(
+                title: String(localized: "Search with Google Lens?"),
+                message: String(localized: "Google will receive this image. Searching by address sends its full URL instead; avoid sharing restricted or signed links. Google may retain search data. If direct search fails, save the image and use Open Google Images to upload manually."),
+                preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: String(localized: "Search Image"), style: .default) { [weak self, weak tab] _ in
+                guard let self, let tab else { return }
+                self.performImageAction(.search, target: target, from: tab)
+            })
+            if let url = target.image.flatMap(GoogleImageSearch.byAddress) {
+                alert.addAction(UIAlertAction(title: String(localized: "Search by Image Address"), style: .default) { [weak self] _ in
+                    self?.open(url, private: tab.isPrivate, behind: false)
+                })
+            }
+            alert.addAction(UIAlertAction(title: String(localized: "Open Google Images"), style: .default) { [weak self] _ in
+                self?.open(GoogleImageSearch.home, private: tab.isPrivate, behind: false)
+            })
+            alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+            presenter.present(alert, animated: true)
+        }
+    }
+
+    func performImageAction(_ action: HeldImageAction, target: HeldElement, from tab: Tab) {
+        // No image request is sent until the user selects an explicit action.
+        Task { [weak self, weak tab] in
+            guard let self, let tab, self.tabs.contains(tab) else { return }
+            guard let data = await self.heldImageData(target, from: tab),
+                  let image = UIImage(data: data) else {
+                if action == .search { self.offerImageSearchFallback(target, from: tab) }
+                else { self.say(String(localized: "Couldn’t read the image. Try opening its address in a new tab.")) }
+                return
+            }
+            switch action {
+            case .copy:
+                UIPasteboard.general.image = image
+                self.say(String(localized: "Image copied"))
+            case .share:
+                Present.share([image])
+            case .save:
+                do {
+                    try await PHPhotoLibrary.shared().performChanges {
+                        PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
+                    }
+                    self.say(String(localized: "Saved to Photos"))
+                } catch {
+                    self.say(String(localized: "Couldn’t save to Photos. Check photo access in Settings."))
+                }
+            case .search:
+                guard self.tabs.contains(tab),
+                      let request = GoogleImageSearch.upload(image), let url = request.url else {
+                    self.offerImageSearchFallback(target, from: tab)
+                    return
+                }
+                self.open(url, private: tab.isPrivate, behind: false, request: request)
+            }
+        }
+    }
+
+    func offerImageSearchFallback(_ target: HeldElement, from tab: Tab) {
+        guard tabs.contains(tab), let presenter = Present.top() else { return }
+        let alert = UIAlertController(title: String(localized: "Image couldn’t be read"),
+            message: String(localized: "This site may restrict image access. You can search by image address or open Google Images and upload a saved image."), preferredStyle: .alert)
+        if let url = target.image.flatMap(GoogleImageSearch.byAddress) {
+            alert.addAction(UIAlertAction(title: String(localized: "Send Image Address to Google"), style: .default) { [weak self] _ in
+                self?.open(url, private: tab.isPrivate, behind: false)
+            })
+        }
+        alert.addAction(UIAlertAction(title: String(localized: "Open Google Images"), style: .default) { [weak self] _ in
+            self?.open(GoogleImageSearch.home, private: tab.isPrivate, behind: false)
+        })
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        presenter.present(alert, animated: true)
+    }
+
+    fileprivate func heldImageData(_ target: HeldElement, from tab: Tab) async -> Data? {
+        // Read only the exact image captured at hold time. For loaded images a
+        // same-origin/data/blob fetch retains the original bytes. A canvas
+        // fallback may work where the original fetch is unavailable.
+        let script = """
+        const held = globalThis.__searchHeldImage;
+        if (!held || held.token !== token || held.src !== (held.img.currentSrc || held.img.src)) return null;
+        globalThis.__searchHeldImage = null;
+        const limit = 20 * 1024 * 1024;
+        function encode(blob) {
+          if (!blob || blob.size > limit || !blob.type.startsWith('image/')) return null;
+          return new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result).split(',')[1]);
+            reader.onerror = () => resolve(null);
+            reader.readAsDataURL(blob);
+          });
+        }
+        try {
+          const response = await fetch(held.src, {credentials: 'same-origin', signal: AbortSignal.timeout(10000)});
+          if (response.ok) {
+            const length = Number(response.headers.get('Content-Length'));
+            if (!length || length <= limit) {
+              // Bound a streaming body even when the server omits Content-Length.
+              const reader = response.body.getReader();
+              const chunks = [];
+              let size = 0;
+              while (true) {
+                const part = await reader.read();
+                if (part.done) break;
+                size += part.value.length;
+                if (size > limit) { await reader.cancel(); break; }
+                chunks.push(part.value);
+              }
+              if (size <= limit) {
+                const blob = new Blob(chunks, {type: response.headers.get('Content-Type') || 'image/png'});
+                const found = await encode(blob);
+                if (found) return found;
+              }
+            }
+          }
+        } catch (_) {}
+        try {
+          const img = held.img;
+          const w = img.naturalWidth, h = img.naturalHeight;
+          if (!w || !h || w * h > 16000000) return null;
+          const canvas = document.createElement('canvas');
+          canvas.width = w; canvas.height = h;
+          canvas.getContext('2d').drawImage(img, 0, 0);
+          return await encode(await new Promise(resolve => canvas.toBlob(resolve, 'image/png')));
+        } catch (_) { return null; }
+        """
+        if let value = try? await tab.web.callAsyncJavaScript(script, arguments: ["token": target.token], in: nil, contentWorld: .defaultClient),
+           let encoded = value as? String, encoded.utf8.count <= GoogleImageSearch.maxBytes * 2,
+           let data = Data(base64Encoded: encoded), data.count <= GoogleImageSearch.maxBytes,
+           UIImage(data: data) != nil { return data }
+
+        // The CORS-limited page may still show a publicly reachable image.
+        // Retry only the explicitly selected URL with no cookie jar, cache,
+        // credentials or source-page Referer. No private cookies leave WebKit.
+        guard let url = target.image, url.user == nil, url.password == nil else { return nil }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForResource = 20
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        do {
+            let (bytes, response) = try await session.bytes(from: url)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  response.mimeType?.hasPrefix("image/") == true,
+                  response.expectedContentLength <= Int64(GoogleImageSearch.maxBytes) else { return nil }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < GoogleImageSearch.maxBytes else { return nil }
+                data.append(byte)
+            }
+            return UIImage(data: data) != nil ? data : nil
+        } catch { return nil }
+    }
+}
+
+
+#if EXTENSION_TESTS && targetEnvironment(simulator)
+/// Called from the existing simulator smoke runner after its local page has
+/// loaded in a regular tab. All navigation below is to the same local fixture;
+/// no image is ever submitted to Google by these tests.
+@MainActor
+enum LinkImageSmoke {
+    struct Failure: Error { let detail: String }
+
+    static func run(browser: Browser, home: URL) async throws {
+        func check(_ result: Bool, _ detail: String) throws {
+            guard result else { throw Failure(detail: detail) }
+            ExtensionSmoke.checkpoint("OK \(detail)")
+        }
+        let imageAddress = URL(string: "https://example.com/image%2Bfile.png?q=one+two&token=x%2By")!
+        guard let query = GoogleImageSearch.byAddress(imageAddress), let components = URLComponents(url: query, resolvingAgainstBaseURL: false) else {
+            throw Failure(detail: "Google image address URL")
+        }
+        try check(components.host == "lens.google.com" && components.scheme == "https" &&
+                  components.queryItems?.first(where: { $0.name == "url" })?.value == imageAddress.absoluteString &&
+                  components.percentEncodedQuery?.contains("%2B") == true, "Google Lens URL preserves encoded image query")
+        try check(GoogleImageSearch.byAddress(URL(string: "data:image/png;base64,AA==")!) == nil &&
+                  GoogleImageSearch.byAddress(URL(string: "blob:https://example.test/id")!) == nil &&
+                  GoogleImageSearch.byAddress(URL(string: "file:///private/test.png")!) == nil &&
+                  GoogleImageSearch.byAddress(URL(string: "https://user:pass@example.com/image.png")!) == nil &&
+                  GoogleImageSearch.byAddress(URL(string: "http://192.168.1.1/image.png")!) == nil &&
+                  GoogleImageSearch.byAddress(URL(string: "http://localhost/image.png")!) == nil,
+                  "Google address search rejects local and credential-bearing URLs")
+        let testImage = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { ctx in
+            UIColor.red.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        let upload = GoogleImageSearch.upload(testImage)
+        try check(upload?.httpMethod == "POST" && upload?.url?.host == "lens.google.com" &&
+                  upload?.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true &&
+                  upload?.httpBody?.range(of: Data("name=\"encoded_image\"".utf8)) != nil &&
+                  upload?.httpBody?.range(of: Data("Content-Type: image/jpeg".utf8)) != nil,
+                  "Google Lens image upload request prepared locally")
+        guard let original = browser.active, !original.isPrivate else { throw Failure(detail: "Regular local fixture required") }
+        let background = browser.open(home, private: false, behind: true)
+        try check(browser.activeID == original.id && browser.tabs.contains(background), "Open in Background retains selected tab")
+        browser.close(background)
+        let foreground = browser.open(home, private: false, behind: false)
+        try check(browser.activeID == foreground.id, "Open in New Tab focuses opened tab")
+        browser.close(foreground)
+        browser.select(original)
+        browser.peek(home, from: original)
+        guard let peekBehind = browser.peek?.tab else { throw Failure(detail: "Missing peek") }
+        browser.keepPeek(behind: true)
+        try check(browser.activeID == original.id && browser.tabs.contains(peekBehind), "Long-press preview opens in background")
+        browser.close(peekBehind)
+        browser.peek(home, from: original)
+        guard let peekFront = browser.peek?.tab else { throw Failure(detail: "Missing peek") }
+        browser.keepPeek(behind: false)
+        try check(browser.activeID == peekFront.id, "Long-press preview focuses new tab")
+        browser.close(peekFront)
+        browser.select(original)
+        let privateResult = browser.open(home, private: true, behind: false, request: URLRequest(url: home))
+        try check(browser.activeID == privateResult.id && privateResult.isPrivate &&
+                  !privateResult.web.configuration.websiteDataStore.isPersistent,
+                  "Private result routing retains nonpersistent store")
+        browser.close(privateResult)
+        browser.select(original)
+
+        // Exercise the actual hit-test and byte reader with a public test
+        // fixture page (not a remote URL), linked inline image and data/blob.
+        // The DOM is restored immediately and no Google route is loaded.
+        let web = original.web
+        let fixture = """
+        const a = document.createElement('a');
+        a.id = 'search-hold-test';
+        a.href = '/hold-target';
+        const img = document.createElement('img');
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 2;
+        canvas.getContext('2d').fillRect(0, 0, 2, 2);
+        img.src = canvas.toDataURL('image/png');
+        img.style.cssText = 'display:block;width:40px;height:40px;';
+        a.style.cssText = 'position:fixed;left:8px;top:8px;z-index:2147483647;';
+        a.appendChild(img); document.body.appendChild(a);
+        await img.decode();
+        return true;
+        """
+        _ = try await web.callAsyncJavaScript(fixture, arguments: [:], in: nil, contentWorld: .defaultClient)
+        let cleanup = "const a = document.getElementById('search-hold-test'); if (a) a.remove();"
+        do {
+            func probe(_ token: String) async throws -> [String: Any] {
+                let result = try await web.callAsyncJavaScript(Peeker.probe, arguments: [
+                    "x": 16.0, "y": 16.0, "token": token
+                ], in: nil, contentWorld: .defaultClient)
+                guard let fields = result as? [String: Any] else { throw Failure(detail: "Image hit test") }
+                return fields
+            }
+            let dataToken = UUID().uuidString
+            let held = try await probe(dataToken)
+            try check(held["hasImage"] as? Bool == true &&
+                      held["image"] as? String == "" &&
+                      (held["link"] as? String)?.hasSuffix("/hold-target") == true,
+                      "Long-press linked data image keeps both image and link actions")
+            let heldTarget = HeldElement(token: dataToken, link: nil, image: nil, hasImage: true, point: .zero)
+            let data = await browser.heldImageData(heldTarget, from: original)
+            try check(data != nil && UIImage(data: data ?? Data()) != nil, "Data image obtained locally for copy, save or upload")
+            let wrong = await browser.heldImageData(heldTarget, from: original)
+            try check(wrong == nil, "Consumed held image cannot be reused by stale gesture")
+            let blob = """
+            const img = document.getElementById('search-hold-test').querySelector('img');
+            const bytes = await (await fetch(img.src)).blob();
+            img.src = URL.createObjectURL(bytes);
+            await img.decode();
+            return true;
+            """
+            _ = try await web.callAsyncJavaScript(blob, arguments: [:], in: nil, contentWorld: .defaultClient)
+            let blobToken = UUID().uuidString
+            let heldBlob = try await probe(blobToken)
+            try check(heldBlob["hasImage"] as? Bool == true && heldBlob["image"] as? String == "",
+                      "Long-press blob image uses local image action, not public URL")
+            let blobData = await browser.heldImageData(HeldElement(token: blobToken, link: nil, image: nil, hasImage: true, point: .zero), from: original)
+            try check(blobData != nil, "Blob image read from current page")
+        } catch {
+            _ = try? await web.callAsyncJavaScript(cleanup, arguments: [:], in: nil, contentWorld: .defaultClient)
+            throw error
+        }
+        _ = try? await web.callAsyncJavaScript(cleanup, arguments: [:], in: nil, contentWorld: .defaultClient)
+    }
+}
+#endif
 
 private extension Optional where Wrapped == [UIGestureRecognizer] {
     var orEmpty: [UIGestureRecognizer] { self ?? [] }

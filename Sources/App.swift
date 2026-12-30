@@ -283,7 +283,7 @@ struct ContentView: View {
 
                 // A download under way, or just arrived: a round button
                 // over Tabs, by the thumb, there only while it matters.
-                DownloadButton()
+                DownloadButton(privateMode: browser.active?.isPrivate == true)
                     .padding(.trailing, 18)
                     .padding(.bottom, Metrics.pill + 22)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)

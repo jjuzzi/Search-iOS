@@ -183,7 +183,12 @@ private struct InstalledExtension: View {
                 get: { entry.enabled },
                 set: { manager.setEnabled($0, for: entry.id) }
             )) {
-                ExtensionIdentity(entry: entry)
+                VStack(alignment: .leading, spacing: 4) {
+                    ExtensionIdentity(entry: entry)
+                    Text(manager.runtimeStatus(entry))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
             }
             .tint(.green)
             if let error = entry.error {
@@ -220,6 +225,9 @@ private struct InstalledExtension: View {
                     Button("Extension Options") { manager.options(entry.id) }
                 }
                 ExtensionSites(manager: manager, entry: entry)
+                DisclosureGroup("Compatibility & troubleshooting") {
+                    ExtensionDiagnostics(manager: manager, entry: entry)
+                }
                 DisclosureGroup("Package details") {
                     ExtensionPermissions(entry: entry)
                 }
@@ -244,6 +252,47 @@ private struct InstalledExtension: View {
                     }
             }
             .accessibilityHint("Options and website access for \(entry.name)")
+        }
+    }
+}
+
+@available(iOS 18.4, *)
+private struct ExtensionDiagnostics: View {
+    @ObservedObject var manager: ExtensionManager
+    let entry: ExtensionEntry
+
+    var body: some View {
+        LabeledContent("Engine", value: manager.runtimeStatus(entry))
+        LabeledContent("This page", value: manager.pageAccessStatus(entry))
+        let errors = manager.runtimeErrorCodes(entry.id)
+        if !errors.isEmpty {
+            Label("WebKit reported issues (codes: \(errors.map(String.init).joined(separator: ", ")))",
+                  systemImage: "exclamationmark.triangle")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        if let check = manager.runtimeChecks[entry.id] {
+            LabeledContent("Background", value: check.label)
+        }
+        let missing = manager.ungrantedPermissions(entry)
+        if !missing.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Not granted").font(.subheadline.weight(.medium))
+                Text(missing.joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary)
+                Text("Some APIs are unsupported or require your reviewed website access. Checking does not grant anything.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        if entry.enabled {
+            Button {
+                manager.checkRuntime(entry.id)
+            } label: {
+                Label("Check Extension Runtime", systemImage: "stethoscope")
+            }
+            .disabled(manager.diagnosticContext(entry.id) == nil || manager.runtimeChecks[entry.id] == .checking)
+            Text("A loaded extension or a successful background check does not guarantee every feature works. If a page is broken, review website access, then reload the extension and page. Search’s Shield is also managed in Site settings.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
     }
 }

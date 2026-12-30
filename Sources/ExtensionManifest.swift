@@ -69,8 +69,11 @@ struct ExtensionManifest: Sendable {
         if api.contains("nativeMessaging") { notes.append("Companion apps and native messaging are unavailable.") }
         if api.contains("webRequestBlocking") { notes.append("Blocking webRequest listeners are unsupported.") }
         if api.contains("fontSettings") { notes.append("Chrome’s browser-wide font settings are unavailable on iPhone.") }
-        if value.background?.persistent == true { notes.append("iOS can suspend background activity.") }
-        if api.contains("tabs") { notes.append("With all requested sites allowed, this extension can read titles and addresses of normal tabs.") }
+        if value.background?.persistent == true { notes.append("Always-running background pages are not supported on iPhone.") }
+        if api.contains("identity") { notes.append("Browser-managed identity and OAuth APIs may be unavailable.") }
+        if api.contains("webRequest") { notes.append("Desktop webRequest interception is not supported on iPhone; prefer declarative blocking rules.") }
+        if !api.isDisjoint(with: ["contextMenus", "menus"]) { notes.append("Desktop extension context menus are unavailable on iPhone.") }
+        if api.contains("tabs") { notes.append("With all requested sites allowed, this extension can read titles and addresses of permitted tabs, including private tabs only if separately allowed.") }
         if api.contains("declarativeNetRequest") { notes.append("Global blocking rules require access to all requested sites.") }
         if !api.contains("activeTab") && !sites.isEmpty { notes.append("Allow a site and reload it for automatic page changes.") }
         if value.chrome_url_overrides?["newtab"] != nil { notes.append("Search keeps its own new tab page.") }

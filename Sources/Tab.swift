@@ -25,12 +25,18 @@ enum Web {
         WKUserScript(
             source: """
             (function () {
+              if (window !== window.top) return;
               var s = document.createElement('style');
               // Every link to a page, written whole or as a path (/ios, ./a,
               // #top, ?q=): only other schemes (mailto:, tel:) keep the menu.
               s.textContent = 'a[href] { -webkit-touch-callout: none !important; } '
                 + 'a[href*=":"]:not([href^="http:"]):not([href^="https:"]):not([href^="/"])'
                 + ':not([href^="."]):not([href^="#"]):not([href^="?"]) { -webkit-touch-callout: default !important; }';
+              // Custom image actions use a main-frame hit test. Leave native
+              // image callouts available inside embeds and other schemes.
+              if (window === window.top && /^https?:$/.test(location.protocol)) {
+                s.textContent += ' img[src], img[srcset], picture img { -webkit-touch-callout: none !important; }';
+              }
               (document.head || document.documentElement).appendChild(s);
             })();
             """,
@@ -308,11 +314,14 @@ final class Tab: NSObject, ObservableObject, Identifiable {
         ]
     }
 
-    func go(to url: URL) {
+    func go(to url: URL) { go(to: URLRequest(url: url)) }
+
+    func go(to request: URLRequest) {
+        guard let url = request.url else { return }
         pending = nil
         address = url
         title = ""
-        web.load(URLRequest(url: url))
+        web.load(request)
     }
 
     /// A tab from the last launch: everything but the page.

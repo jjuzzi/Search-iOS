@@ -37,6 +37,20 @@ def make(directory):
                 item.create_system = 3
                 item.external_attr = (stat.S_IFLNK | 0o777) << 16
                 z.writestr(item, "marker.js")
+    blocker = dict(
+        name="Local Rule Probe", description="Tests a local static rule and background page.",
+        version="1.0", manifest_version=3,
+        permissions=["declarativeNetRequest", "storage"],
+        host_permissions=["http://*/*"],
+        declarative_net_request=dict(rule_resources=[dict(id="local_rule", enabled=True, path="rules.json")]),
+        background=dict(scripts=["background.js"], persistent=False),
+    )
+    with zipfile.ZipFile(directory / "blocker.zip", "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("manifest.json", json.dumps(blocker))
+        z.writestr("rules.json", json.dumps([dict(id=1, priority=1,
+            action=dict(type="block"),
+            condition=dict(urlFilter="search-extension-probe.js", resourceTypes=["script"]))]))
+        z.writestr("background.js", "globalThis.browser.storage.local.set({searchProbe: 'ready'});")
     (directory / "broken.zip").write_bytes(b"missing central directory")
 
 

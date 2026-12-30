@@ -79,6 +79,29 @@ struct ExtensionReview: Identifiable {
     var id: UUID { entry.revision.directory }
 }
 
+/// Ephemeral diagnostics. Never save URLs, extension output or private-page
+/// error descriptions in the extension registry or elsewhere.
+enum ExtensionRuntimeCheck: Equatable {
+    case checking, backgroundReady, noBackground, backgroundFailed(Int), timedOut
+
+    var label: String {
+        switch self {
+        case .checking: return "Checking…"
+        case .backgroundReady: return "Background started"
+        case .noBackground: return "No background needed"
+        case .backgroundFailed(let code): return "Couldn’t start background (code \(code))"
+        case .timedOut: return "Background check timed out"
+        }
+    }
+
+    var failed: Bool {
+        switch self {
+        case .backgroundFailed, .timedOut: return true
+        default: return false
+        }
+    }
+}
+
 /// Local to this installation. Extension packages and site permissions never
 /// enter Search's synced settings, Downloads or iCloud Drive.
 @available(iOS 18.4, *)
@@ -92,6 +115,9 @@ final class ExtensionManager: NSObject, ObservableObject {
     @Published var message: String?
     @Published private(set) var pending: ExtensionReview?
     @Published var reloadOffered = false
+    @Published private(set) var runtimeChecks: [UUID: ExtensionRuntimeCheck] = [:]
+    private var checkTokens: [UUID: UUID] = [:]
+    private var runtimeObserver: NSObjectProtocol?
     static let darkReaderListing = "https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh"
 
     let catalog = [
@@ -122,6 +148,9 @@ final class ExtensionManager: NSObject, ObservableObject {
     private override init() {
         super.init()
         controller.delegate = self
+        runtimeObserver = NotificationCenter.default.addObserver(forName: WKWebExtensionContext.errorsDidUpdateNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.objectWillChange.send() }
+        }
     }
 
     private func directory(_ id: UUID) -> URL {
@@ -396,6 +425,70 @@ final class ExtensionManager: NSObject, ObservableObject {
         return !tab.isPrivate || context.hasAccessToPrivateData
     }
 
+    func diagnosticContext(_ id: UUID) -> WKWebExtensionContext? { loaded[id] }
+
+    // Status reports WebKit evidence, not a promise that every extension
+    // feature is compatible. Only numeric error codes are shown, as error
+    // descriptions may include URLs or extension-provided text.
+    func runtimeErrorCodes(_ id: UUID) -> [Int] {
+        guard let context = loaded[id] else { return [] }
+        return Array(Set(context.errors.map { ($0 as NSError).code })).sorted()
+    }
+
+    func runtimeStatus(_ entry: ExtensionEntry) -> String {
+        if entry.error != nil { return "Needs attention" }
+        guard entry.enabled else { return "Off" }
+        guard loaded[entry.id] != nil else { return "Not loaded" }
+        if !runtimeErrorCodes(entry.id).isEmpty || runtimeChecks[entry.id]?.failed == true { return "Limited / needs attention" }
+        return entry.warnings.isEmpty ? "Loaded · not fully tested" : "Loaded · compatibility notes"
+    }
+
+    func pageAccessStatus(_ entry: ExtensionEntry) -> String {
+        guard let context = loaded[entry.id] else { return "Extension is not active" }
+        guard let tab = activeWebTab, let url = tab.web.url else { return "Open a web page to check" }
+        guard !tab.isPrivate || context.hasAccessToPrivateData else { return "Private access is off" }
+        if context.hasAccess(to: url, in: tab) {
+            return context.hasInjectedContent(for: url) ? "Granted · page script declared" : "Granted"
+        }
+        if entry.access == .onTap { return "On tap · use Run on This Page" }
+        return entry.hosts.contains(where: { (try? WKWebExtension.MatchPattern(string: $0))?.matches(url) == true })
+            ? "Not granted · review Website access" : "Website not requested"
+    }
+
+    func ungrantedPermissions(_ entry: ExtensionEntry) -> [String] {
+        guard let context = loaded[entry.id] else { return [] }
+        let granted = Set(context.currentPermissions.map(\.rawValue))
+        return entry.permissions.filter { !granted.contains($0) }
+    }
+
+    /// Explicit check on an extension the user already installed and enabled.
+    /// No new permissions or remote packages are granted. An unavailable
+    /// background is not retried indefinitely or misrepresented as working.
+    func checkRuntime(_ id: UUID) {
+        guard let context = loaded[id], !busy, checkTokens[id] == nil else { return }
+        guard context.webExtension.hasBackgroundContent else {
+            runtimeChecks[id] = .noBackground
+            return
+        }
+        let token = UUID()
+        checkTokens[id] = token
+        runtimeChecks[id] = .checking
+        Task { @MainActor in
+            let result: ExtensionRuntimeCheck
+            do { try await context.loadBackgroundContent(); result = .backgroundReady }
+            catch { result = .backgroundFailed((error as NSError).code) }
+            guard checkTokens[id] == token, loaded[id] === context else { return }
+            checkTokens.removeValue(forKey: id)
+            runtimeChecks[id] = result
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(15))
+            guard checkTokens[id] == token else { return }
+            checkTokens.removeValue(forKey: id)
+            runtimeChecks[id] = .timedOut
+        }
+    }
+
     func allowCurrentSite(for id: UUID) {
         guard let site = currentSite, let url = browser?.active?.web.url,
               let entry = entries.first(where: { $0.id == id }) else { return }
@@ -465,6 +558,7 @@ final class ExtensionManager: NSObject, ObservableObject {
         checkpoint("Loading extension into the browser")
         try controller.load(context)
         loaded[entry.id] = context
+        runtimeChecks.removeValue(forKey: entry.id)
         checkpoint("Extension active")
     }
 
@@ -472,6 +566,8 @@ final class ExtensionManager: NSObject, ObservableObject {
         guard let context = loaded[id] else { return }
         try controller.unload(context)
         loaded.removeValue(forKey: id)
+        runtimeChecks.removeValue(forKey: id)
+        checkTokens.removeValue(forKey: id)
     }
 
     func remove(_ id: UUID) {

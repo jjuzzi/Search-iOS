@@ -147,6 +147,8 @@ enum ExtensionSmoke {
                 try await wait { !manager.busy }
                 guard let installed = manager.entries.first else { throw Failure(manager.message ?? "No installation") }
                 try check(installed.enabled && installed.privateAccess != true, "Installed \(installed.name) with private access off")
+                manager.checkRuntime(installed.id)
+                try check(manager.runtimeChecks[installed.id] == .noBackground, "Diagnostic recognises extension without background")
                 try await visit(home, injected: false, "No access by default")
                 manager.allowCurrentSite(for: installed.id)
                 try await wait { !manager.busy }
@@ -234,6 +236,8 @@ enum ExtensionSmoke {
                 try await visit(home, injected: false, "Private access disabled after relaunch")
                 if let normal = browser.tabs.first(where: { !$0.isPrivate }) { browser.select(normal) }
                 try await visit(home, injected: true, "Normal page after private opt-out")
+                try await LinkImageSmoke.run(browser: browser, home: home)
+                try await visit(home, injected: true, "Normal page after link and image tests")
                 manager.setEnabled(false, for: entry.id)
                 try await wait { !manager.busy }
                 try await visit(home, injected: false, "Disabled")
@@ -267,6 +271,69 @@ enum ExtensionSmoke {
                 manager.remove(file.entry.id)
                 try await wait { !manager.busy }
                 try await visit(home, injected: false, "Uninstalled CRX no longer injects")
+                // Deterministic local subresource test: no external ad or media traffic.
+                try await visit(home, injected: false, "Baseline local rule probe")
+                guard let tab = browser.active else { throw Failure("No active tab for rule probe") }
+                let baselineProbe = try await tab.web.evaluateJavaScript("document.body.getAttribute('data-rule-probe') || '-'")
+                try check(baselineProbe as? String == "loaded", "Local script loads without blocking extension")
+                manager.add(file: documents.appendingPathComponent("blocker.zip"))
+                try await wait { !manager.busy }
+                manager.install(access: .all)
+                try await wait { !manager.busy }
+                guard let blocker = manager.entries.first, let blockerContext = manager.diagnosticContext(blocker.id) else {
+                    throw Failure("Local rule extension did not load")
+                }
+                try check(blockerContext.webExtension.hasContentModificationRules, "WebKit recognised local blocking rules")
+                manager.checkRuntime(blocker.id)
+                try await wait { manager.runtimeChecks[blocker.id] != .checking }
+                record("Local background runtime: \(manager.runtimeChecks[blocker.id]?.label ?? "not checked")")
+                try await visit(home, injected: false, "Rule probe after install")
+                let blockedProbe = try await tab.web.evaluateJavaScript("document.body.getAttribute('data-rule-probe') || '-'")
+                try check(blockedProbe as? String == "-", "Declarative rule actually blocked local script")
+                manager.remove(blocker.id)
+                try await wait { !manager.busy }
+                try await visit(home, injected: false, "Rule probe after uninstall")
+                let restoredProbe = try await tab.web.evaluateJavaScript("document.body.getAttribute('data-rule-probe') || '-'")
+                try check(restoredProbe as? String == "loaded", "Local rule removal restored script")
+
+                // Exact publisher/digest-pinned samples are installed only in
+                // this clean simulator. Report observed runtime status without
+                // pretending background load proves end-to-end functionality.
+                func probeReviewedSample(_ review: ExtensionReview, darkReader: Bool = false) async throws {
+                    let sampleName = review.entry.name
+                    let version = review.entry.version
+                    manager.install(access: .all)
+                    try await wait { !manager.busy }
+                    guard let installed = manager.entries.first(where: { $0.id == review.entry.id }),
+                          let context = manager.diagnosticContext(installed.id) else {
+                        record("Sample runtime NOT loaded: \(sampleName) \(version)")
+                        if manager.entries.contains(where: { $0.id == review.entry.id }) {
+                            manager.remove(review.entry.id)
+                            try await wait { !manager.busy }
+                        }
+                        manager.message = nil
+                        return
+                    }
+                    manager.checkRuntime(installed.id)
+                    try await wait { manager.runtimeChecks[installed.id] != .checking }
+                    record("Sample runtime: \(sampleName) \(version) · \(manager.runtimeChecks[installed.id]?.label ?? "not checked") · WebKit errors \(manager.runtimeErrorCodes(installed.id)) · blocking rules \(context.webExtension.hasContentModificationRules)")
+                    if darkReader {
+                        try await visit(home, injected: false, "Dark Reader local white page")
+                        // Dark Reader's supported behavior is visible CSS, not
+                        // just successful manifest parsing. It may exclude local
+                        // sites or fail to initialize without a supported worker.
+                        var detected = false
+                        for _ in 0..<30 {
+                            let result = try await tab.web.evaluateJavaScript("Boolean(document.documentElement.getAttribute('data-darkreader-mode') || document.querySelector('style.darkreader'))")
+                            if result as? Bool == true { detected = true; break }
+                            try await Task.sleep(for: .milliseconds(200))
+                        }
+                        record("Dark Reader local appearance: \(detected ? "dark styling detected" : "not demonstrated")")
+                    }
+                    manager.remove(installed.id)
+                    try await wait { !manager.busy }
+                    manager.message = nil
+                }
                 for offer in manager.catalog {
                     let url = documents.appendingPathComponent(offer.name + ".zip")
                     guard FileManager.default.fileExists(atPath: url.path) else {
@@ -278,7 +345,7 @@ enum ExtensionSmoke {
                     if let review = manager.pending {
                         _ = try await manager.openPackage(review.entry)
                         record("WebKit read \(review.entry.name) \(review.entry.version). Warnings \(review.entry.warnings)")
-                        manager.cancelReview()
+                        try await probeReviewedSample(review)
                     } else {
                         throw Failure("Could not parse \(offer.name) \(manager.message ?? "")")
                     }
@@ -293,7 +360,7 @@ enum ExtensionSmoke {
                     }
                     _ = try await manager.openPackage(review.entry)
                     record("WebKit read signed \(review.entry.name) \(review.entry.version)")
-                    manager.cancelReview()
+                    try await probeReviewedSample(review, darkReader: true)
                 }
                 record("Checking Chrome Web Store signature and metadata")
                 manager.add(storeLink: "https://chromewebstore.google.com/detail/sponsorblock-for-youtube/mnjggcdmjocbbbhaepdhchncahnbgone")
@@ -311,6 +378,8 @@ enum ExtensionSmoke {
                 }
                 browser.extensionSheet = true
             }
+            browser.extensionSheet = false
+            try await Downloads.shared.smoke(browser: browser, phase: phase)
             record("PASS \(phase)")
         } catch {
             record("FAIL \(phase) \(error)")
