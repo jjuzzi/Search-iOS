@@ -1737,6 +1737,7 @@ private extension Browser {
 /// Called from the existing simulator smoke runner after its local page has
 /// loaded in a regular tab. All navigation below is to the same local fixture;
 /// no image is ever submitted to Google by these tests.
+@available(iOS 18.4, *)
 @MainActor
 enum LinkImageSmoke {
     struct Failure: Error { let detail: String }
