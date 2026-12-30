@@ -203,10 +203,35 @@ enum ExtensionSmoke {
                           manager.webExtensionController(manager.controller, openWindowsFor: otherContext).count == 1,
                           "Only explicitly approved extension can access private tabs")
                 try await visit(home, injected: true, "Private page after explicit grant")
-                try check(allowed.openTabs.count == 2 && otherContext.openTabs.count == 1,
-                          "WebKit tab inventory excludes private tabs for unapproved extension")
                 let secondMarker = try await privateTab.web.evaluateJavaScript("document.body.getAttribute('data-second') || '-'")
                 try check(secondMarker as? String == "-", "Other extension did not inject on private page")
+                // The native openTabs accessor is an app-side inventory, not
+                // the actual WebExtension JavaScript permission boundary
+                // (WebKit may include internally tracked tabs in that accessor).
+                // Query real tabs from each extension's own page instead.
+                record("Native tab inventory: approved \(allowed.openTabs.count), unapproved \(otherContext.openTabs.count)")
+                func visibleTabs(_ context: WKWebExtensionContext) async throws -> (normal: Int, privately: Int) {
+                    guard let configuration = context.webViewConfiguration else {
+                        throw Failure("No extension page configuration")
+                    }
+                    let view = WKWebView(frame: .zero, configuration: configuration)
+                    let url = context.baseURL.appendingPathComponent("popup.html")
+                    view.load(URLRequest(url: url))
+                    try await wait("for extension query page") {
+                        view.url == url && !view.isLoading && view.title == "Extension"
+                    }
+                    let value = try await view.callAsyncJavaScript(
+                        "const list = await browser.tabs.query({}); return list.map(t => Boolean(t.incognito));",
+                        arguments: [:], in: nil, contentWorld: .page)
+                    guard let flags = value as? [Bool] else { throw Failure("Invalid real tabs.query reply") }
+                    return (flags.filter { !$0 }.count, flags.filter { $0 }.count)
+                }
+                let approvedTabs = try await visibleTabs(allowed)
+                let deniedTabs = try await visibleTabs(otherContext)
+                record("JS tabs.query: approved regular \(approvedTabs.normal) private \(approvedTabs.privately); unapproved regular \(deniedTabs.normal) private \(deniedTabs.privately)")
+                try check(approvedTabs.normal == 1 && approvedTabs.privately == 1 &&
+                          deniedTabs.normal == 1 && deniedTabs.privately == 0,
+                          "Real WebExtension tabs.query exposes private tabs only with explicit approval")
                 try await visit(other, injected: false, "Private grant does not expand selected website access")
                 manager.setPrivateAccess(false, for: installed.id)
                 try await wait { !manager.busy }
