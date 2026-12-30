@@ -31,6 +31,7 @@ print(*max(pairs)[2:])
 read -r runtime model <<< "$pair"
 sim="$(xcrun simctl create SearchSmoke "$model" "$runtime")"
 server=
+server6=
 documents=
 diagnostics="$(mktemp -d "$PWD/build/extension-diagnostics.XXXXXX")"
 cleanup() {
@@ -38,11 +39,13 @@ cleanup() {
     trap - EXIT
     set +e
     if [[ -n "$server" ]]; then kill "$server" 2>/dev/null; fi
+    if [[ -n "$server6" ]]; then kill "$server6" 2>/dev/null; fi
     if [[ -n "$documents" && -r "$documents/checks.txt" ]]; then
         cp "$documents/checks.txt" "$diagnostics/checks.txt"
     fi
     if [[ "$result" -ne 0 ]]; then
         echo "Simulator check failed. Details in $diagnostics"
+        for logfile in build/server.log build/server6.log; do if [[ -f "$logfile" ]]; then echo "$logfile"; tail -n 25 "$logfile"; fi; done
         if [[ -e "$diagnostics/checks.txt" ]]; then tail -n 40 "$diagnostics/checks.txt"; fi
         xcrun simctl io "$sim" screenshot "$diagnostics/Failure.png" 2>/dev/null
         # Query only this throwaway simulator. Do not export host logs.
@@ -103,6 +106,11 @@ printf '%s\n' "document.body.setAttribute('data-rule-probe','loaded')" > build/w
 printf 'Search download fixture\n' > build/www/download-fixture.bin
 python3 -m http.server 18743 --bind 127.0.0.1 --directory build/www > build/server.log 2>&1 &
 server=$!
+# localhost can resolve to ::1, whereas the selected host fixture is IPv4.
+# Serve identical content on both address families so host-permission checks
+# never depend on the runner DNS order or WebKit IPv6 fallback.
+python3 -m http.server 18743 --bind ::1 --directory build/www > build/server6.log 2>&1 &
+server6=$!
 python3 tools/extension-fixtures.py "$documents"
 for attempt in {1..30}; do
     kill -0 "$server"
@@ -110,7 +118,9 @@ for attempt in {1..30}; do
     sleep 1
 done
 kill -0 "$server"
+kill -0 "$server6"
 curl --silent --fail --max-time 2 http://127.0.0.1:18743/ | grep -q 'Local extension test page'
+curl --silent --fail --max-time 2 --noproxy "*" -6 http://localhost:18743/ | grep -q 'Local extension test page'
 
 # Download only digest-pinned publisher archives for offline metadata tests.
 # These never run in this job. Network failures don't hide core test results.
