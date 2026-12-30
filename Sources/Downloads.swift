@@ -316,6 +316,9 @@ final class Downloads: NSObject, ObservableObject, WKDownloadDelegate {
 
     func downloadDidFinish(_ download: WKDownload) {
         guard let id = detach(download), let item = record(id) else { return }
+        #if EXTENSION_TESTS && targetEnvironment(simulator)
+        if #available(iOS 18.4, *), staging[id] == nil { ExtensionSmoke.checkpoint("Download finished without staging destination") }
+        #endif
         if staging[id] == nil {
             if hiddenPrivate.remove(id) != nil {
                 clearStage(id); records.removeAll { $0.id == id }
@@ -327,6 +330,9 @@ final class Downloads: NSObject, ObservableObject, WKDownloadDelegate {
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        #if EXTENSION_TESTS && targetEnvironment(simulator)
+        if #available(iOS 18.4, *) { let e = error as NSError; ExtensionSmoke.checkpoint("Download error \(e.domain) code \(e.code)") }
+        #endif
         guard let id = detach(download), let item = record(id) else { return }
         if hiddenPrivate.remove(id) != nil {
             clearStage(id); recovery.removeValue(forKey: id)
@@ -797,23 +803,18 @@ extension Downloads {
             guard condition else { throw ExtensionSmoke.Failure("Download Center: " + label) }
             ExtensionSmoke.checkpoint("OK Download Center: " + label)
         }
-        func retrieve(_ web: WKWebView, navigationTab: Tab? = nil) async throws -> DownloadRecord {
-            let url = URL(string: "http://127.0.0.1:18743/download-fixture.bin")!
-                .appending(queryItems: [URLQueryItem(name: "download", value: UUID().uuidString)])
+        func retrieve(_ tab: Tab, path: String = "download-fixture.bin") async throws -> DownloadRecord {
+            let web = tab.web
+            let url = URL(string: "http://127.0.0.1:18743/\(path)")!
             let existing = Set(records.map(\.id))
-            if let tab = navigationTab {
-                // Exercise the actual browser's MIME response -> WKDownload
-                // delegate on a loaded private document.
-                tab.go(to: url)
-            } else {
-                let download = await web.startDownload(using: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
-                take(download, from: browser, web: web)
-            }
+            // Production response delegate handles the binary MIME type.
+            // Every test starts from an already loaded document.
+            tab.go(to: url)
             var id: UUID?
             for _ in 0..<300 {
                 if id == nil { id = records.first(where: { !existing.contains($0.id) })?.id }
                 if let id, let item = record(id), !item.state.ongoing {
-                    try verify(item.state == .complete, "WebKit transfer completed")
+                    try verify(item.state == .complete, "WebKit transfer completed (\(item.state.rawValue), received \(item.received), expected \(item.expected))")
                     guard let file = item.file else { throw ExtensionSmoke.Failure("Download file missing") }
                     let data = try Data(contentsOf: file)
                     try verify(data == Data("Search download fixture\n".utf8), "Exact file bytes saved into Files folder")
@@ -830,8 +831,8 @@ extension Downloads {
         if phase == "install" {
             if let normal = browser.tabs.first(where: { !$0.isPrivate }) { browser.select(normal) }
             guard let normal = browser.active, !normal.isPrivate else { throw ExtensionSmoke.Failure("Missing normal tab") }
-            let first = try await retrieve(normal.web)
-            let second = try await retrieve(normal.web)
+            let first = try await retrieve(normal)
+            let second = try await retrieve(normal, path: "second/download-fixture.bin")
             try verify(first.id != second.id && first.file != second.file, "Conflicting filenames never overwrite")
             guard let firstFile = first.file else { throw ExtensionSmoke.Failure("Missing first downloaded file") }
             remove(first.id)
@@ -851,7 +852,7 @@ extension Downloads {
             try verify(privateTab.web.url == page && !privateTab.web.isLoading &&
                        !privateTab.web.configuration.websiteDataStore.isPersistent,
                        "Private source document loaded")
-            let privateItem = try await retrieve(privateTab.web, navigationTab: privateTab)
+            let privateItem = try await retrieve(privateTab, path: "private/download-fixture.bin")
             let disk = try JSONDecoder().decode([DownloadRecord].self, from: Data(contentsOf: registry))
             try verify(privateItem.privately && !visible(privateMode: false).contains(where: { $0.id == privateItem.id }) &&
                        !disk.contains(where: { $0.privately || $0.id == privateItem.id }),

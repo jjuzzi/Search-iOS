@@ -1801,22 +1801,29 @@ enum LinkImageSmoke {
         // fixture page (not a remote URL), linked inline image and data/blob.
         // The DOM is restored immediately and no Google route is loaded.
         let web = original.web
+        let fixtureToken = UUID().uuidString
+        let fixtureURL = home.appending(queryItems: [URLQueryItem(name: "visit", value: fixtureToken)])
+        browser.editing = false
+        original.go(to: fixtureURL)
+        for _ in 0..<300 {
+            if web.url == fixtureURL && !web.isLoading && web.title == fixtureToken { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try check(web.url == fixtureURL && !web.isLoading && web.title == fixtureToken, "Image test source document loaded")
+        guard let png = testImage.pngData() else { throw Failure(detail: "Image fixture PNG") }
         let fixture = """
         const a = document.createElement('a');
         a.id = 'search-hold-test';
         a.href = '/hold-target';
         const img = document.createElement('img');
-        const canvas = document.createElement('canvas');
-        canvas.width = canvas.height = 2;
-        canvas.getContext('2d').fillRect(0, 0, 2, 2);
-        img.src = canvas.toDataURL('image/png');
+        img.src = 'data:image/png;base64,' + png;
         img.style.cssText = 'display:block;width:40px;height:40px;';
         a.style.cssText = 'position:fixed;left:8px;top:8px;z-index:2147483647;';
         a.appendChild(img); document.body.appendChild(a);
         await img.decode();
         return true;
         """
-        _ = try await web.callAsyncJavaScript(fixture, arguments: [:], in: nil, contentWorld: .defaultClient)
+        _ = try await web.callAsyncJavaScript(fixture, arguments: ["png": png.base64EncodedString()], in: nil, contentWorld: .defaultClient)
         let cleanup = "const a = document.getElementById('search-hold-test'); if (a) a.remove();"
         do {
             func probe(_ token: String) async throws -> [String: Any] {
