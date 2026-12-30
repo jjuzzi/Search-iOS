@@ -129,6 +129,7 @@ final class ExtensionManager: NSObject, ObservableObject {
             "12d656e88777a71b850a0ba3b06ea8f41be9f21d8a071ee8869a2cd1b3162a9b"))
     ]
 
+    lazy var regularWindow = RegularExtensionWindow(manager: self)
     lazy var privateWindow = PrivateExtensionWindow(manager: self)
     private var loaded: [UUID: WKWebExtensionContext] = [:]
     private let root = Store.folder.appendingPathComponent("WebExtensions", isDirectory: true)
@@ -557,6 +558,16 @@ final class ExtensionManager: NSObject, ObservableObject {
         }
         checkpoint("Loading extension into the browser")
         try controller.load(context)
+        // Explicitly reconcile existing tab/window inventory on context reload.
+        // Opening a known window/tab is idempotent in WebKit. Only enumerate
+        // private tabs for contexts whose reviewed setting permits it.
+        let windows = webExtensionController(controller, openWindowsFor: context)
+        for window in windows {
+            context.didOpenWindow(window)
+            let privately = window is PrivateExtensionWindow
+            for tab in browser?.tabs.filter({ $0.isPrivate == privately }) ?? [] { context.didOpenTab(tab) }
+        }
+        context.didFocusWindow(webExtensionController(controller, focusedWindowFor: context))
         loaded[entry.id] = context
         runtimeChecks.removeValue(forKey: entry.id)
         checkpoint("Extension active")

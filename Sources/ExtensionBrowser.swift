@@ -5,8 +5,28 @@ import WebKit
 // distinct logical windows because privacy is a property of the containing window.
 @available(iOS 18.4, *)
 @MainActor
+final class RegularExtensionWindow: NSObject, WKWebExtensionWindow {
+    private weak var manager: ExtensionManager?
+    var lastActiveID: UUID?
+    init(manager: ExtensionManager) { self.manager = manager }
+
+    func isPrivate(for context: WKWebExtensionContext) -> Bool { false }
+    func tabs(for context: WKWebExtensionContext) -> [any WKWebExtensionTab] {
+        manager?.browser?.tabs.filter { !$0.isPrivate } ?? []
+    }
+    func activeTab(for context: WKWebExtensionContext) -> (any WKWebExtensionTab)? {
+        guard let browser = manager?.browser else { return nil }
+        if let active = browser.active, !active.isPrivate { return active }
+        let regular = browser.tabs.filter { !$0.isPrivate }
+        return regular.first { $0.id == lastActiveID } ?? regular.first
+    }
+}
+
+@available(iOS 18.4, *)
+@MainActor
 final class PrivateExtensionWindow: NSObject, WKWebExtensionWindow {
     private weak var manager: ExtensionManager?
+    var lastActiveID: UUID?
     init(manager: ExtensionManager) { self.manager = manager }
 
     func isPrivate(for context: WKWebExtensionContext) -> Bool { true }
@@ -15,8 +35,10 @@ final class PrivateExtensionWindow: NSObject, WKWebExtensionWindow {
         return manager?.browser?.tabs.filter(\.isPrivate) ?? []
     }
     func activeTab(for context: WKWebExtensionContext) -> (any WKWebExtensionTab)? {
-        guard context.hasAccessToPrivateData, let active = manager?.browser?.active, active.isPrivate else { return nil }
-        return active
+        guard context.hasAccessToPrivateData, let browser = manager?.browser else { return nil }
+        if let active = browser.active, active.isPrivate { return active }
+        let privately = browser.tabs.filter(\.isPrivate)
+        return privately.first { $0.id == lastActiveID } ?? privately.first
     }
 }
 
@@ -32,7 +54,7 @@ extension Browser: WKWebExtensionWindow {
     func isPrivate(for context: WKWebExtensionContext) -> Bool { false }
 
     func extensionWindow(for tab: Tab, context: WKWebExtensionContext) -> (any WKWebExtensionWindow)? {
-        if !tab.isPrivate { return self }
+        if !tab.isPrivate { return ExtensionManager.shared.regularWindow }
         if context.hasAccessToPrivateData { return ExtensionManager.shared.privateWindow }
         return nil
     }
@@ -47,8 +69,8 @@ extension Browser: WKWebExtensionWindow {
                 let old = before.filter { $0.isPrivate == isPrivate }
                 let next = tabs.filter { $0.isPrivate == isPrivate }
                 let window: any WKWebExtensionWindow
-                if isPrivate { window = manager.privateWindow } else { window = self }
-                if isPrivate && old.isEmpty && !next.isEmpty { context.didOpenWindow(window) }
+                if isPrivate { window = manager.privateWindow } else { window = manager.regularWindow }
+                if old.isEmpty && !next.isEmpty { context.didOpenWindow(window) }
                 let oldIDs = Set(old.map(\.id))
                 let nextIDs = Set(next.map(\.id))
                 let removed = old.filter { !nextIDs.contains($0.id) }
@@ -67,7 +89,12 @@ extension Browser: WKWebExtensionWindow {
 
     func extensionActiveChanged(from old: UUID?) {
         guard old != activeID else { return }
-        for context in ExtensionManager.shared.controller.extensionContexts {
+        let manager = ExtensionManager.shared
+        if let active {
+            if active.isPrivate { manager.privateWindow.lastActiveID = active.id }
+            else { manager.regularWindow.lastActiveID = active.id }
+        }
+        for context in manager.controller.extensionContexts {
             let previous = tabs.first { $0.id == old && (!$0.isPrivate || context.hasAccessToPrivateData) }
             if let previous { context.didDeselectTabs([previous]) }
             guard let active, let window = extensionWindow(for: active, context: context) else {
@@ -124,7 +151,7 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
     func webExtensionController(_ controller: WKWebExtensionController,
                                 openWindowsFor context: WKWebExtensionContext) -> [any WKWebExtensionWindow] {
         guard let browser else { return [] }
-        var windows: [any WKWebExtensionWindow] = [browser]
+        var windows: [any WKWebExtensionWindow] = [regularWindow]
         if context.hasAccessToPrivateData, browser.tabs.contains(where: \.isPrivate) { windows.append(privateWindow) }
         return windows
     }
