@@ -142,6 +142,7 @@ fetch_fixture 'https://clients2.google.com/service/update2/crx?response=redirect
 if [[ -f "$documents/DarkReader.zip" ]]; then
     mv "$documents/DarkReader.zip" "$documents/DarkReader.crx"
 fi
+failed=0
 for phase in install restore; do
     result="$(xcrun simctl launch "$sim" "$app" -welcomed YES -extensionSmoke "$phase")"
     echo "$result ($phase)"
@@ -159,8 +160,9 @@ for phase in install restore; do
     xcrun simctl io "$sim" screenshot "build/Extensions-$phase.png"
     cp "$documents/checks.txt" build/checks.txt
     cat build/checks.txt
-    grep -qx "PASS $phase" build/checks.txt
+    if ! grep -qx "PASS $phase" build/checks.txt; then failed=1; fi
     kill -0 "$pid"
     xcrun simctl terminate "$sim" "$app"
 done
+if [[ "$failed" -ne 0 ]]; then exit 1; fi
 echo "Extension installation and restoration passed."

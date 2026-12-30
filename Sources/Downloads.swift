@@ -797,13 +797,22 @@ extension Downloads {
             guard condition else { throw ExtensionSmoke.Failure("Download Center: " + label) }
             ExtensionSmoke.checkpoint("OK Download Center: " + label)
         }
-        func retrieve(_ web: WKWebView) async throws -> DownloadRecord {
+        func retrieve(_ web: WKWebView, navigationTab: Tab? = nil) async throws -> DownloadRecord {
             let url = URL(string: "http://127.0.0.1:18743/download-fixture.bin")!
-            let download = await web.startDownload(using: URLRequest(url: url))
-            take(download, from: browser, web: web)
-            guard let id = records.first?.id else { throw ExtensionSmoke.Failure("Download record missing") }
+                .appending(queryItems: [URLQueryItem(name: "download", value: UUID().uuidString)])
+            let existing = Set(records.map(\.id))
+            if let tab = navigationTab {
+                // Exercise the actual browser's MIME response -> WKDownload
+                // delegate on a loaded private document.
+                tab.go(to: url)
+            } else {
+                let download = await web.startDownload(using: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+                take(download, from: browser, web: web)
+            }
+            var id: UUID?
             for _ in 0..<300 {
-                if let item = record(id), !item.state.ongoing {
+                if id == nil { id = records.first(where: { !existing.contains($0.id) })?.id }
+                if let id, let item = record(id), !item.state.ongoing {
                     try verify(item.state == .complete, "WebKit transfer completed")
                     guard let file = item.file else { throw ExtensionSmoke.Failure("Download file missing") }
                     let data = try Data(contentsOf: file)
@@ -812,7 +821,8 @@ extension Downloads {
                 }
                 try await Task.sleep(for: .milliseconds(100))
             }
-            throw ExtensionSmoke.Failure("Download Center: timed out")
+            let state = id.flatMap { record($0) }.map { "\($0.state.rawValue), received \($0.received), expected \($0.expected)" } ?? "no new transfer record"
+            throw ExtensionSmoke.Failure("Download Center: timed out (\(state), private store \(!web.configuration.websiteDataStore.isPersistent))")
         }
 
         try verify(Self.safeName("../outside") != "../outside" && Self.safeName("..") == "Download",
@@ -830,7 +840,18 @@ extension Downloads {
             for tab in browser.tabs.filter(\.isPrivate) { browser.close(tab) }
             browser.newTab(private: true)
             guard let privateTab = browser.active, privateTab.isPrivate else { throw ExtensionSmoke.Failure("Missing private download tab") }
-            let privateItem = try await retrieve(privateTab.web)
+            browser.editing = false
+            let page = URL(string: "http://127.0.0.1:18743/")!
+                .appending(queryItems: [URLQueryItem(name: "visit", value: UUID().uuidString)])
+            privateTab.go(to: page)
+            for _ in 0..<300 {
+                if privateTab.web.url == page && !privateTab.web.isLoading { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            try verify(privateTab.web.url == page && !privateTab.web.isLoading &&
+                       !privateTab.web.configuration.websiteDataStore.isPersistent,
+                       "Private source document loaded")
+            let privateItem = try await retrieve(privateTab.web, navigationTab: privateTab)
             let disk = try JSONDecoder().decode([DownloadRecord].self, from: Data(contentsOf: registry))
             try verify(privateItem.privately && !visible(privateMode: false).contains(where: { $0.id == privateItem.id }) &&
                        !disk.contains(where: { $0.privately || $0.id == privateItem.id }),
