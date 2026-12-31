@@ -1073,11 +1073,10 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
         Downloads.shared.take(download, from: self, web: webView)
-        // A tab that only ever held the download has nothing to show: it
-        // goes, and the page that offered the file is in front again.
-        if let tab = tabs.first(where: { $0.web === webView }), webView.backForwardList.currentItem == nil {
-            close(tab)
-        }
+        // Keep the source tab alive. Closing a new download-only private tab
+        // here used to end its private session before WebKit finished writing.
+        // The Download Center is available immediately; the user can close
+        // the source tab explicitly after the transfer.
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
@@ -1484,6 +1483,15 @@ enum GoogleImageSearch {
         guard host.contains("."), !host.contains(":"),
               ![".localhost", ".local", ".internal", ".home.arpa", ".test", ".invalid"].contains(where: { host.hasSuffix($0) }) else { return false }
         let parts = host.split(separator: ".").compactMap { Int($0) }
+        let labels = host.split(separator: ".")
+        let numericHost = labels.allSatisfy { label in
+            if label.hasPrefix("0x") { return UInt64(label.dropFirst(2), radix: 16) != nil }
+            return !label.isEmpty && label.allSatisfy(\.isNumber)
+        }
+        // Reject noncanonical numeric hosts (127.1, hexadecimal/octal,
+        // overflow, etc.), which browsers may normalize into local IPs.
+        if numericHost && (parts.count != 4 || labels.contains(where: { $0.count > 1 && $0.first == "0" }) ||
+                           !parts.allSatisfy({ (0...255).contains($0) })) { return false }
         if parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) {
             let a = parts[0], b = parts[1]
             if a == 0 || a == 10 || a == 127 || a >= 224 ||
@@ -1605,6 +1613,7 @@ private extension Browser {
                 else { self.say(String(localized: "Couldn’t read the image. Try opening its address in a new tab.")) }
                 return
             }
+            guard self.tabs.contains(tab) else { return }
             switch action {
             case .copy:
                 UIPasteboard.general.image = image
@@ -1651,9 +1660,11 @@ private extension Browser {
         // Read only the exact image captured at hold time. For loaded images a
         // same-origin/data/blob fetch retains the original bytes. A canvas
         // fallback may work where the original fetch is unavailable.
+        let page = tab.web.url
         let script = """
         const held = globalThis.__searchHeldImage;
-        if (!held || held.token !== token || held.src !== (held.img.currentSrc || held.img.src)) return null;
+        if (!held || held.token !== token || !held.img.isConnected || held.src !== (held.img.currentSrc || held.img.src))
+          return {valid:false};
         globalThis.__searchHeldImage = null;
         const limit = 20 * 1024 * 1024;
         function encode(blob) {
@@ -1684,7 +1695,7 @@ private extension Browser {
               if (size <= limit) {
                 const blob = new Blob(chunks, {type: response.headers.get('Content-Type') || 'image/png'});
                 const found = await encode(blob);
-                if (found) return found;
+                if (found) return {valid:true, data:found};
               }
             }
           }
@@ -1692,15 +1703,20 @@ private extension Browser {
         try {
           const img = held.img;
           const w = img.naturalWidth, h = img.naturalHeight;
-          if (!w || !h || w * h > 16000000) return null;
+          if (!w || !h || w * h > 16000000) return {valid:true};
           const canvas = document.createElement('canvas');
           canvas.width = w; canvas.height = h;
           canvas.getContext('2d').drawImage(img, 0, 0);
-          return await encode(await new Promise(resolve => canvas.toBlob(resolve, 'image/png')));
-        } catch (_) { return null; }
+          return {valid:true, data:await encode(await new Promise(resolve => canvas.toBlob(resolve, 'image/png')))};
+        } catch (_) { return {valid:true}; }
         """
-        if let value = try? await tab.web.callAsyncJavaScript(script, arguments: ["token": target.token], in: nil, contentWorld: .defaultClient),
-           let encoded = value as? String, encoded.utf8.count <= GoogleImageSearch.maxBytes * 2,
+        // A stale, consumed or disconnected image is not permission to
+        // fetch the old URL again. Fall back only after a valid live selection
+        // was confirmed by the page script.
+        guard let value = try? await tab.web.callAsyncJavaScript(script, arguments: ["token": target.token], in: nil, contentWorld: .defaultClient),
+              let result = value as? [String: Any], result["valid"] as? Bool == true,
+              tabs.contains(tab), tab.web.url == page else { return nil }
+        if let encoded = result["data"] as? String, encoded.utf8.count <= GoogleImageSearch.maxBytes * 2,
            let data = Data(base64Encoded: encoded), data.count <= GoogleImageSearch.maxBytes,
            UIImage(data: data) != nil { return data }
 
@@ -1727,7 +1743,7 @@ private extension Browser {
                 guard data.count < GoogleImageSearch.maxBytes else { return nil }
                 data.append(byte)
             }
-            return UIImage(data: data) != nil ? data : nil
+            return tabs.contains(tab) && tab.web.url == page && UIImage(data: data) != nil ? data : nil
         } catch { return nil }
     }
 }
@@ -1759,7 +1775,9 @@ enum LinkImageSmoke {
                   GoogleImageSearch.byAddress(URL(string: "file:///private/test.png")!) == nil &&
                   GoogleImageSearch.byAddress(URL(string: "https://user:pass@example.com/image.png")!) == nil &&
                   GoogleImageSearch.byAddress(URL(string: "http://192.168.1.1/image.png")!) == nil &&
-                  GoogleImageSearch.byAddress(URL(string: "http://localhost/image.png")!) == nil,
+                  GoogleImageSearch.byAddress(URL(string: "http://localhost/image.png")!) == nil &&
+                  GoogleImageSearch.byAddress(URL(string: "http://127.1/image.png")!) == nil &&
+                  GoogleImageSearch.byAddress(URL(string: "http://0x7f.0.0.1/image.png")!) == nil,
                   "Google address search rejects local and credential-bearing URLs")
         let testImage = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { ctx in
             UIColor.red.setFill()
@@ -1844,6 +1862,10 @@ enum LinkImageSmoke {
             try check(data != nil && UIImage(data: data ?? Data()) != nil, "Data image obtained locally for copy, save or upload")
             let wrong = await browser.heldImageData(heldTarget, from: original)
             try check(wrong == nil, "Consumed held image cannot be reused by stale gesture")
+            let staleURL = home.appendingPathComponent("image-fixture.png")
+            let stale = await browser.heldImageData(HeldElement(token: dataToken, link: nil, image: staleURL,
+                                                              hasImage: true, point: .zero), from: original)
+            try check(stale == nil, "Stale public image token cannot trigger address fallback")
             let blob = """
             const img = document.getElementById('search-hold-test').querySelector('img');
             const bytes = await (await fetch(img.src)).blob();

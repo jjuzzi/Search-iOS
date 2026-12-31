@@ -104,9 +104,17 @@ const probe = document.createElement('script'); probe.src = '/search-extension-p
 HTML
 printf '%s\n' "document.body.setAttribute('data-rule-probe','loaded')" > build/www/search-extension-probe.js
 printf 'Search download fixture\n' > build/www/download-fixture.bin
-mkdir -p build/www/second build/www/private
+mkdir -p build/www/second build/www/private build/www/direct
 cp build/www/download-fixture.bin build/www/second/download-fixture.bin
 cp build/www/download-fixture.bin build/www/private/download-fixture.bin
+cp build/www/download-fixture.bin build/www/direct/download-fixture.bin
+python3 - <<'PNG'
+import struct, zlib
+def chunk(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag+data))
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1,1,8,2,0,0,0)) + chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00")) + chunk(b"IEND", b"")
+with open("build/www/image-fixture.png", "wb") as f: f.write(png)
+PNG
 python3 -m http.server 18743 --bind 127.0.0.1 --directory build/www > build/server.log 2>&1 &
 server=$!
 # localhost can resolve to ::1, whereas the selected host fixture is IPv4.

@@ -77,6 +77,7 @@ final class Downloads: NSObject, ObservableObject, WKDownloadDelegate {
 
     /// The source web view stays weak so we don't keep a private cookie jar
     /// alive after all its tabs have closed. Never serialize these objects.
+    @MainActor
     private final class Recovery {
         let request: URLRequest?
         weak var web: WKWebView?
@@ -201,7 +202,7 @@ final class Downloads: NSObject, ObservableObject, WKDownloadDelegate {
         recordIDs[key] = id
         download.delegate = self
         change(id, persistNow: true) { $0.state = .downloading }
-        let update: (Progress, NSKeyValueObservedChange<Int64>) -> Void = { [weak self] _, _ in
+        let update: @Sendable (Progress, NSKeyValueObservedChange<Int64>) -> Void = { [weak self] _, _ in
             Task { @MainActor in self?.progress(key) }
         }
         watchers[key] = [
@@ -362,7 +363,10 @@ final class Downloads: NSObject, ObservableObject, WKDownloadDelegate {
             self.recovery[id]?.data = pause ? data : nil
             if !pause || data == nil { self.clearStage(id) }
             if !pause { self.recovery.removeValue(forKey: id) }
-            self.change(id, persistNow: true) { $0.state = pause ? .paused : .cancelled }
+            self.change(id, persistNow: true) {
+                // Without resume data this is a restart, not a resumed transfer.
+                $0.state = !pause ? .cancelled : (data != nil ? .paused : .interrupted)
+            }
             if !pause { self.setNotice(nil, privately: item.privately) }
             Feel.tick()
         }
@@ -385,7 +389,7 @@ final class Downloads: NSObject, ObservableObject, WKDownloadDelegate {
         if pendingSave.contains(id) { return "Save File Again" }
         guard retryView(id) != nil, let info = recovery[id] else { return nil }
         if info.data != nil { return "Resume" }
-        return info.request != nil ? "Retry" : nil
+        return info.request != nil ? (item.state == .interrupted ? "Restart" : "Retry") : nil
     }
 
     func retry(_ id: UUID) {
@@ -403,23 +407,40 @@ final class Downloads: NSObject, ObservableObject, WKDownloadDelegate {
             $0.state = .starting
             if data == nil { $0.received = 0; $0.expected = 0 }
         }
-        Task {
-            let download: WKDownload
-            if let data { download = await web.resumeDownload(fromResumeData: data) }
-            else if let request { download = await web.startDownload(using: request) }
-            else { return }
-            if hiddenPrivate.remove(id) != nil {
+        // Install the delegate within WebKit's completion callback. Awaiting
+        // WKDownload first can miss an immediate destination/finish callback
+        // for a cached or very small file.
+        let started: @MainActor (WKDownload) -> Void = { [weak self] download in
+            guard let self else { download.cancel(nil); return }
+            if self.hiddenPrivate.remove(id) != nil {
                 download.cancel { [weak self] _ in
                     self?.clearStage(id); self?.records.removeAll { $0.id == id }
                 }
                 return
             }
-            attach(download, id: id)
+            self.attach(download, id: id)
         }
+        if let data { web.resumeDownload(fromResumeData: data, completionHandler: started) }
+        else if let request { web.startDownload(using: request, completionHandler: started) }
     }
 
     /// Clear history, never source or completed files. Don't remove a live
     /// transfer and leave it lacking its delegate destination.
+    func canDiscardIncomplete(_ id: UUID) -> Bool {
+        pendingSave.contains(id) && record(id)?.state == .failed
+    }
+
+    // Only an explicit user-confirmed discard removes staged incomplete bytes.
+    // Completed Files documents are never touched.
+    func discardIncomplete(_ id: UUID) {
+        guard canDiscardIncomplete(id), let item = record(id) else { return }
+        clearStage(id)
+        recovery.removeValue(forKey: id)
+        records.removeAll { $0.id == id }
+        if !item.privately { persist() }
+        setNotice(nil, privately: item.privately)
+    }
+
     func canRemove(_ id: UUID) -> Bool {
         guard let item = record(id) else { return false }
         return !item.state.ongoing && !pendingSave.contains(id)
@@ -544,6 +565,7 @@ struct DownloadCenter: View {
     init(privateMode: Bool) { self.privateMode = privateMode }
     @State private var clearing = false
     @State private var preview: PreviewFile?
+    @State private var discardID: UUID?
 
     private struct PreviewFile: Identifiable {
         let url: URL
@@ -590,6 +612,17 @@ struct DownloadCenter: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Completed files and active transfers are kept.")
+        }
+        .confirmationDialog("Discard the incomplete download?", isPresented: Binding(
+            get: { discardID != nil }, set: { if !$0 { discardID = nil } }
+        ), titleVisibility: .visible) {
+            Button("Discard", role: .destructive) {
+                if let id = discardID { downloads.discardIncomplete(id) }
+                discardID = nil
+            }
+            Button("Cancel", role: .cancel) { discardID = nil }
+        } message: {
+            Text("This discards only the unfinished staged transfer. Completed files are kept.")
         }
         .alert("Downloads", isPresented: Binding(get: { downloads.issue != nil },
                                                    set: { if !$0 { downloads.clearIssue() } })) {
@@ -677,6 +710,11 @@ struct DownloadCenter: View {
                             Label("Cancel Download", systemImage: "xmark.circle")
                         }
                     }
+                    if downloads.canDiscardIncomplete(item.id) {
+                        Button(role: .destructive) { discardID = item.id } label: {
+                            Label("Discard Incomplete Download", systemImage: "trash")
+                        }
+                    }
                     if downloads.canRemove(item.id) {
                         Button(role: .destructive) { downloads.remove(item.id) } label: {
                             Label("Remove from History", systemImage: "clock.arrow.circlepath")
@@ -686,7 +724,7 @@ struct DownloadCenter: View {
                     Image(systemName: "ellipsis.circle").font(.system(size: 22))
                 }
                 .buttonStyle(.borderless)
-                .disabled(item.state == .starting || item.state == .pausing || (!downloads.canRemove(item.id) && item.state != .downloading))
+                .disabled(item.state == .starting || item.state == .pausing || (!downloads.canRemove(item.id) && !downloads.canDiscardIncomplete(item.id) && item.state != .downloading))
                 .accessibilityLabel("Actions for \(item.name)")
             }
             if item.state.ongoing {
@@ -861,8 +899,20 @@ extension Downloads {
             browser.close(privateTab)
             try verify(visible(privateMode: true).isEmpty && FileManager.default.fileExists(atPath: privateFile.path),
                        "Closing last private tab forgets history, not downloaded files")
-            try FileManager.default.removeItem(at: firstFile)
             try FileManager.default.removeItem(at: privateFile)
+            // A direct binary link in a fresh private tab must not auto-close
+            // the last private session before the download has been saved.
+            browser.newTab(private: true)
+            browser.editing = false
+            guard let direct = browser.active, direct.isPrivate else { throw ExtensionSmoke.Failure("Missing direct private tab") }
+            let directItem = try await retrieve(direct, path: "direct/download-fixture.bin")
+            try verify(browser.tabs.contains(direct) && directItem.privately, "Direct private download retains source session")
+            guard let directFile = directItem.file else { throw ExtensionSmoke.Failure("Missing direct download file") }
+            browser.close(direct)
+            try verify(visible(privateMode: true).isEmpty && FileManager.default.fileExists(atPath: directFile.path),
+                       "Direct private history clears only after explicit close")
+            try FileManager.default.removeItem(at: directFile)
+            try FileManager.default.removeItem(at: firstFile)
             try verify(record(second.id)?.file != nil, "Regular record retained for relaunch test")
         } else {
             let restored = visible(privateMode: false)

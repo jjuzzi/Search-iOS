@@ -158,6 +158,15 @@ enum ExtensionSmoke {
                 Shield.shared.apply(to: browser.tabs.map { $0.web.configuration.userContentController })
                 try await visit(home, injected: true, "Allowed site without Shield")
                 try await visit(other, injected: false, "Unapproved site")
+                manager.allowCurrentSite(for: installed.id)
+                try await wait { !manager.busy }
+                try check(manager.entries.first?.sites.sorted() == ["127.0.0.1", "localhost"], "Two separate approved websites")
+                try await visit(other, injected: true, "Second selected website allowed")
+                manager.removeSelectedSite("localhost", for: installed.id)
+                try await wait { !manager.busy }
+                try check(manager.entries.first?.sites == ["127.0.0.1"], "Individual website removed without clearing others")
+                try await visit(other, injected: false, "Removed website no longer injects")
+                try await visit(home, injected: true, "Other selected website remains allowed")
                 // A second real content script remains disallowed while the first is granted.
                 manager.add(file: documents.appendingPathComponent("second.zip"))
                 try await wait { !manager.busy }

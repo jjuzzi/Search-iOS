@@ -490,9 +490,15 @@ final class ExtensionManager: NSObject, ObservableObject {
         }
     }
 
+    func canAllowCurrentSite(for entry: ExtensionEntry) -> Bool {
+        guard entry.access != .all, let site = currentSite, let url = browser?.active?.web.url,
+              entry.access != .selected || !entry.sites.contains(site) else { return false }
+        return entry.hosts.contains { (try? WKWebExtension.MatchPattern(string: $0))?.matches(url) == true }
+    }
+
     func allowCurrentSite(for id: UUID) {
         guard let site = currentSite, let url = browser?.active?.web.url,
-              let entry = entries.first(where: { $0.id == id }) else { return }
+              let entry = entries.first(where: { $0.id == id }), canAllowCurrentSite(for: entry) else { return }
         guard entry.hosts.contains(where: { (try? WKWebExtension.MatchPattern(string: $0))?.matches(url) == true }) else {
             message = "\(entry.name) did not request this website."
             return
@@ -503,15 +509,31 @@ final class ExtensionManager: NSObject, ObservableObject {
         }
     }
 
+    func removeSelectedSite(_ site: String, for id: UUID) {
+        guard let entry = entries.first(where: { $0.id == id }), entry.sites.contains(site) else { return }
+        change(id) {
+            $0.sites.removeAll { $0 == site }
+            if $0.access == .selected && $0.sites.isEmpty { $0.access = .onTap }
+        }
+    }
+
     func clearSites(for id: UUID) {
         change(id) {
             $0.sites = []
-            $0.access = .onTap
+            if $0.access == .selected { $0.access = .onTap }
         }
     }
 
     private func offerReload() {
         reloadOffered = browser?.tabs.contains { $0.web.url != nil } == true
+    }
+
+    var canReloadCurrentPage: Bool { browser?.active?.web.url != nil }
+
+    func reloadCurrentPage() {
+        guard let tab = browser?.active, tab.web.url != nil else { return }
+        tab.reload()
+        reloadOffered = false
     }
 
     func reloadPages() {

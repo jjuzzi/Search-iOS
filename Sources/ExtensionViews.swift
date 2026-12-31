@@ -119,12 +119,14 @@ struct ExtensionList: View {
                 .padding().frame(maxWidth: .infinity).background(.regularMaterial)
         } else if manager.reloadOffered {
             VStack(spacing: 6) {
-                Text("Reload pages to apply extension changes, including private tabs. Unsaved work may be lost.")
+                Text("Reload to apply extension changes. You can reload only this tab, or all open tabs. Unsaved work may be lost.")
                     .font(.footnote).multilineTextAlignment(.center)
-                HStack(spacing: 24) {
+                HStack(spacing: 12) {
                     Button("Later") { manager.reloadOffered = false }
-                    Button("Reload Tabs") { manager.reloadPages() }
-                    .fontWeight(.semibold)
+                    Button("This Tab") { manager.reloadCurrentPage() }
+                        .disabled(!manager.canReloadCurrentPage)
+                    Button("All Tabs") { manager.reloadPages() }
+                        .fontWeight(.semibold)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.large)
@@ -313,13 +315,25 @@ private struct ExtensionSites: View {
             }
             Text("All Requested Sites").tag(ExtensionAccess.all)
         }
-        if entry.access != .all, let site = manager.currentSite,
-           entry.access != .selected || !entry.sites.contains(site) {
+        if manager.canAllowCurrentSite(for: entry), let site = manager.currentSite {
             Button("Allow on \(site)") { manager.allowCurrentSite(for: entry.id) }
         }
         if !entry.sites.isEmpty {
             DisclosureGroup("Saved sites") {
-                ForEach(entry.sites, id: \.self) { Text($0) }
+                if entry.access != .selected {
+                    Text("Saved sites apply in Selected Sites mode.").font(.footnote).foregroundStyle(.secondary)
+                }
+                ForEach(entry.sites, id: \.self) { site in
+                    HStack {
+                        Text(site).textSelection(.enabled)
+                        Spacer()
+                        Button(role: .destructive) { manager.removeSelectedSite(site, for: entry.id) } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Remove saved site \(site)")
+                    }
+                }
                 Button("Clear Saved Sites", role: .destructive) { manager.clearSites(for: entry.id) }
             }
         }
