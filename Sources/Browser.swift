@@ -125,6 +125,9 @@ final class Browser: NSObject, ObservableObject {
 
     private var bag = Set<AnyCancellable>()
     private var saving = false
+    #if EXTENSION_TESTS && targetEnvironment(simulator)
+    var browserObserverCount: Int { bag.count }
+    #endif
 
     var active: Tab? { tabs.first { $0.id == activeID } }
     var activeIndex: Int? { tabs.firstIndex { $0.id == activeID } }
@@ -497,6 +500,10 @@ final class Browser: NSObject, ObservableObject {
     }
 
     private func prepare(_ tab: Tab) {
+        // Re-adopting a tab must not duplicate address observers. Browser-wide
+        // observers stay in bag; per-tab ones are released even on close/peek.
+        guard !tab.isClosed else { return }
+        tab.browserSubscriptions.removeAll()
         tab.web.navigationDelegate = self
         tab.web.uiDelegate = self
         if !tab.web.gestureRecognizers.orEmpty.contains(where: { $0 is Peeker }) {
@@ -527,11 +534,11 @@ final class Browser: NSObject, ObservableObject {
                 // Another site: its own icon if one is known, its letter if not.
                 tab?.icon = url.flatMap { Favicons.shared.cached($0) }
             }
-            .store(in: &bag)
+            .store(in: &tab.browserSubscriptions)
         tab.$address
             .dropFirst()
             .sink { [weak self] _ in self?.remember() }
-            .store(in: &bag)
+            .store(in: &tab.browserSubscriptions)
     }
 
     // MARK: - the page's own menu

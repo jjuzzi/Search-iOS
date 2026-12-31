@@ -45,6 +45,9 @@ struct ExtensionEntry: Codable, Identifiable {
     var pinned = false
     // Optional for backward compatibility: registries written before build 5 lack this key.
     var privateAccess: Bool? = nil
+    // Only optional API permissions explicitly approved in Manage; no host grants.
+    // Optional field maintains compatibility with previous registries.
+    var approvedOptionalPermissions: [String]? = nil
     var access: ExtensionAccess = .onTap
     var sites: [String] = []
     var error: String?
@@ -338,6 +341,7 @@ final class ExtensionManager: NSObject, ObservableObject {
         entry.sites = []
         entry.access = .onTap
         entry.privateAccess = nil // A different revision must be explicitly trusted again.
+        entry.approvedOptionalPermissions = nil
         entry.error = nil
         pending = ExtensionReview(entry: entry)
     }
@@ -404,6 +408,39 @@ final class ExtensionManager: NSObject, ObservableObject {
 
     func setAccess(_ access: ExtensionAccess, for id: UUID) {
         change(id) { $0.access = access }
+    }
+
+    private static let supportedOptionalAPIs: Set<String> = [
+        "storage", "alarms", "activeTab", "scripting", "tabs", "cookies", "webNavigation",
+        "declarativeNetRequest", "declarativeNetRequestWithHostAccess"
+    ]
+    private static let globalOptionalAPIs: Set<String> = [
+        "tabs", "cookies", "webNavigation", "declarativeNetRequest", "declarativeNetRequestWithHostAccess"
+    ]
+
+    func reviewableOptionalPermissions(_ entry: ExtensionEntry) -> [String] {
+        guard let package = loaded[entry.id]?.webExtension else { return [] }
+        let supported = Set(package.optionalPermissions.map(\.rawValue))
+        return entry.optionalPermissions.filter {
+            supported.contains($0) && Self.supportedOptionalAPIs.contains($0)
+        }.sorted()
+    }
+
+    func optionalPermissionRequiresAllSites(_ name: String) -> Bool { Self.globalOptionalAPIs.contains(name) }
+
+    func optionalPermissionActive(_ name: String, for entry: ExtensionEntry) -> Bool {
+        loaded[entry.id]?.currentPermissions.contains { $0.rawValue == name } == true
+    }
+
+    func setOptionalPermission(_ name: String, enabled: Bool, for id: UUID) {
+        guard let entry = entries.first(where: { $0.id == id }),
+              reviewableOptionalPermissions(entry).contains(name),
+              !enabled || !Self.globalOptionalAPIs.contains(name) || entry.access == .all else { return }
+        change(id) {
+            var approved = Set($0.approvedOptionalPermissions ?? [])
+            if enabled { approved.insert(name) } else { approved.remove(name) }
+            $0.approvedOptionalPermissions = approved.sorted()
+        }
     }
 
     var currentSite: String? {
@@ -558,6 +595,16 @@ final class ExtensionManager: NSObject, ObservableObject {
             let global = ["tabs", "declarativeNetRequest", "cookies", "webNavigation", "webRequest"]
             if global.contains(permission.rawValue) && entry.access != .all { continue }
             if ["nativeMessaging", "webRequestBlocking"].contains(permission.rawValue) { continue }
+            context.setPermissionStatus(.grantedExplicitly, for: permission)
+        }
+        // WebKit's optional declarations are not grants. Restore only the
+        // exact APIs the user explicitly switched on for this revision.
+        let approved = Set(entry.approvedOptionalPermissions ?? [])
+        let optionalDeclarations = Set(entry.optionalPermissions)
+        for permission in package.optionalPermissions
+            where approved.contains(permission.rawValue) && optionalDeclarations.contains(permission.rawValue) &&
+                  Self.supportedOptionalAPIs.contains(permission.rawValue) {
+            if Self.globalOptionalAPIs.contains(permission.rawValue) && entry.access != .all { continue }
             context.setPermissionStatus(.grantedExplicitly, for: permission)
         }
         if entry.access != .onTap {

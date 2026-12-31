@@ -110,6 +110,91 @@ enum ExtensionSmoke {
             try check((result as? String) == (injected ? "passed" : "-"), "\(description) [\(String(describing: result))]")
         }
 
+        // Local repeatable performance baseline, not an Internet speed test.
+        // Wall time includes app/WebKit work and 25 ms polling granularity.
+        // Timing from navigation entries measures the page; model switches
+        // measure only selection work, not on-screen frame presentation.
+        func optionalAPIPermission(_ id: UUID, name: String) async throws -> Bool {
+            guard let context = manager.diagnosticContext(id), let configuration = context.webViewConfiguration else {
+                throw Failure("Missing extension page for optional permission test")
+            }
+            let view = WKWebView(frame: .zero, configuration: configuration)
+            let url = context.baseURL.appendingPathComponent("popup.html")
+            view.load(URLRequest(url: url))
+            try await wait("for optional-permission query page") {
+                view.url == url && !view.isLoading && view.title == "Extension"
+            }
+            let value = try await view.callAsyncJavaScript(
+                "return await browser.permissions.contains({permissions:[name]});",
+                arguments: ["name": name], in: nil, contentWorld: .page)
+            guard let granted = value as? Bool else { throw Failure("Invalid optional-permission reply") }
+            return granted
+        }
+
+        func measuredNavigation(_ tab: Tab, tag: String) async throws -> (wall: Double, dom: Double) {
+            let token = UUID().uuidString
+            let url = home.appending(queryItems: [URLQueryItem(name: "visit", value: token)])
+            let start = ProcessInfo.processInfo.systemUptime
+            tab.go(to: url)
+            for _ in 0..<2400 {
+                if tab.web.url == url && !tab.web.isLoading && tab.web.title == token {
+                    let wall = (ProcessInfo.processInfo.systemUptime - start) * 1000
+                    let value = try await tab.web.evaluateJavaScript("performance.getEntriesByType('navigation')[0]?.domContentLoadedEventEnd || 0")
+                    return (wall, (value as? NSNumber)?.doubleValue ?? 0)
+                }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            throw Failure("Performance fixture failed to load: \(tag)")
+        }
+
+        func percentile(_ values: [Double], _ fraction: Double) -> Double {
+            let sorted = values.sorted()
+            let index = max(0, min(sorted.count - 1, Int(ceil(Double(sorted.count) * fraction)) - 1))
+            return sorted[index]
+        }
+
+        func navigationBenchmark(_ name: String) async throws {
+            guard let tab = browser.active, !tab.isPrivate else { throw Failure("Missing regular performance fixture tab") }
+            var wall: [Double] = [], dom: [Double] = []
+            _ = try await measuredNavigation(tab, tag: "warmup")
+            for _ in 0..<7 {
+                let sample = try await measuredNavigation(tab, tag: name)
+                wall.append(sample.wall); dom.append(sample.dom)
+            }
+            record("PERF \(name) n=7 wall_ms_p50=\(Int(percentile(wall, 0.5).rounded())) wall_ms_p90=\(Int(percentile(wall, 0.9).rounded())) dom_ms_p50=\(Int(percentile(dom, 0.5).rounded()))")
+        }
+
+        func tabChurnBenchmark() async throws {
+            guard let original = browser.active, !original.isPrivate else { throw Failure("Missing regular tab for churn") }
+            let base = browser.browserObserverCount
+            let initialTabs = browser.tabs.count
+            var created: [Tab] = []
+            for _ in 0..<4 {
+                let tab = browser.open(home, private: false, behind: true)
+                browser.bring(tab); browser.bring(tab)
+                try check(tab.browserSubscriptions.count == 2, "Repreparing tab does not duplicate observers")
+                _ = try await measuredNavigation(tab, tag: "tab churn")
+                created.append(tab)
+            }
+            var switches: [Double] = []
+            let pool = [original] + created
+            for i in 0..<25 {
+                let tab = pool[i % pool.count]
+                let start = ProcessInfo.processInfo.systemUptime
+                browser.select(tab)
+                switches.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
+                try check(browser.activeID == tab.id, "Switch selected correct tab")
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            browser.select(original)
+            for tab in created {
+                browser.close(tab)
+                try check(tab.browserSubscriptions.isEmpty, "Closed tab releases browser observations")
+            }
+            try check(browser.tabs.count == initialTabs && browser.browserObserverCount == base, "Tab churn leaves browser observer inventory unchanged")
+            record("PERF tab_churn switches=25 model_select_ms_p50=\(String(format: "%.2f", percentile(switches, 0.5))) model_select_ms_p90=\(String(format: "%.2f", percentile(switches, 0.9))) browser_observers_before=\(base) after=\(browser.browserObserverCount) closed_tab_observers=0")
+        }
+
         do {
             browser.editing = false
             try await wait { !manager.busy }
@@ -147,6 +232,17 @@ enum ExtensionSmoke {
                 try await wait { !manager.busy }
                 guard let installed = manager.entries.first else { throw Failure(manager.message ?? "No installation") }
                 try check(installed.enabled && installed.privateAccess != true, "Installed \(installed.name) with private access off")
+                try check(manager.reviewableOptionalPermissions(installed).contains("storage") &&
+                          !manager.optionalPermissionActive("storage", for: installed), "Optional API off by default")
+                try check(try await optionalAPIPermission(installed.id, name: "storage") == false, "Real extension API sees optional permission denied")
+                manager.setOptionalPermission("tabs", enabled: true, for: installed.id)
+                try check(!manager.optionalPermissionActive("tabs", for: installed), "Global optional API cannot bypass website scope")
+                manager.setOptionalPermission("storage", enabled: true, for: installed.id)
+                try await wait { !manager.busy }
+                guard let approved = manager.entries.first else { throw Failure("Missing optional permission entry") }
+                try check(approved.approvedOptionalPermissions == ["storage"] &&
+                          manager.optionalPermissionActive("storage", for: approved), "Explicit optional storage grant registered in WebKit")
+                try check(try await optionalAPIPermission(installed.id, name: "storage") == true, "Real extension API sees approved optional permission")
                 manager.checkRuntime(installed.id)
                 try check(manager.runtimeChecks[installed.id] == .noBackground, "Diagnostic recognises extension without background")
                 try await visit(home, injected: false, "No access by default")
@@ -261,6 +357,12 @@ enum ExtensionSmoke {
             } else {
                 guard let entry = manager.entries.first else { throw Failure("Lost extension on relaunch") }
                 try check(entry.enabled && entry.pinned && entry.privateAccess == true, "Restored preferences including private opt-in")
+                try check(entry.approvedOptionalPermissions == ["storage"] &&
+                          manager.optionalPermissionActive("storage", for: entry), "Optional API approval restored")
+                manager.setOptionalPermission("storage", enabled: false, for: entry.id)
+                try await wait { !manager.busy }
+                try check(!manager.optionalPermissionActive("storage", for: entry), "Optional API revocation registered in WebKit")
+                try check(try await optionalAPIPermission(entry.id, name: "storage") == false, "Real extension API no longer sees revoked optional permission")
                 try check(!browser.tabs.contains(where: \.isPrivate), "Private tabs not restored")
                 try await visit(home, injected: true, "Restored site grant")
                 browser.newTab(private: true)
@@ -310,6 +412,8 @@ enum ExtensionSmoke {
                 guard let tab = browser.active else { throw Failure("No active tab for rule probe") }
                 let baselineProbe = try await tab.web.evaluateJavaScript("document.body.getAttribute('data-rule-probe') || '-'")
                 try check(baselineProbe as? String == "loaded", "Local script loads without blocking extension")
+                try await navigationBenchmark("no_extensions")
+                try await tabChurnBenchmark()
                 manager.add(file: documents.appendingPathComponent("blocker.zip"))
                 try await wait { !manager.busy }
                 manager.install(access: .all)
@@ -324,6 +428,7 @@ enum ExtensionSmoke {
                 try await visit(home, injected: false, "Rule probe after install")
                 let blockedProbe = try await tab.web.evaluateJavaScript("document.body.getAttribute('data-rule-probe') || '-'")
                 try check(blockedProbe as? String == "-", "Declarative rule actually blocked local script")
+                try await navigationBenchmark("local_blocker")
                 manager.remove(blocker.id)
                 try await wait { !manager.busy }
                 try await visit(home, injected: false, "Rule probe after uninstall")

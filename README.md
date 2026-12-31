@@ -44,3 +44,9 @@ Open `Search.xcodeproj` in Xcode 26 or later and run the `Search` scheme. iOS 18
 - Individual saved website permissions can be removed without clearing all the others; reload the current tab or all open tabs after changing extension settings.
 - Download-only tabs remain available while WebKit transfers the file. Pausing without resumable data reports an interruption and an explicit Restart action, rather than pretending to resume. A failed staged save can be discarded without deleting completed files.
 - Image actions validate the held image is still connected to the original document; consumed or stale selections cannot silently refetch their previous URL.
+
+### Performance and compatibility pass
+
+- Address observers are owned by each tab and cancelled when it closes; re-preparing a tab cannot accumulate subscriptions. Snapshot disk writes are serialized so closed-tab deletion cannot be overtaken by old writes.
+- Explicitly allow or revoke supported optional API permissions in Extensions → Manage → Optional Permissions. Broad APIs require All Requested Sites; optional host permissions, desktop-only capabilities, and private-tab access are separate. A new extension revision clears approvals.
+- Simulator smoke tests measure repeated local page navigation with no extension and a local blocker, plus tab switching and observer lifecycle. These are local simulator baselines, not claims of faster network speeds or device rendering.

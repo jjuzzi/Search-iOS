@@ -10,7 +10,7 @@ def make(directory):
     directory.mkdir(exist_ok=True, parents=True)
     manifest = dict(
         name="Page Marker", description="Marks the local fixture page during the Search extension tests.",
-        version="1.0", manifest_version=3, permissions=["activeTab"],
+        version="1.0", manifest_version=3, permissions=["activeTab"], optional_permissions=["storage", "tabs"],
         host_permissions=["http://*/*"], action={"default_popup": "popup.html"},
         content_scripts=[dict(matches=["http://*/*"], js=["marker.js"], run_at="document_end")],
     )

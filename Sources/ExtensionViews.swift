@@ -227,6 +227,28 @@ private struct InstalledExtension: View {
                     Button("Extension Options") { manager.options(entry.id) }
                 }
                 ExtensionSites(manager: manager, entry: entry)
+                let optional = manager.reviewableOptionalPermissions(entry)
+                if !optional.isEmpty {
+                    DisclosureGroup("Optional Permissions") {
+                        ForEach(optional, id: \.self) { permission in
+                            let approved = entry.approvedOptionalPermissions?.contains(permission) == true
+                            let blocked = manager.optionalPermissionRequiresAllSites(permission) && entry.access != .all
+                            Toggle(isOn: Binding(
+                                get: { approved },
+                                set: { manager.setOptionalPermission(permission, enabled: $0, for: entry.id) }
+                            )) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(permission)
+                                    if blocked { Text("Requires All Requested Sites").font(.caption2).foregroundStyle(.secondary) }
+                                }
+                            }
+                            .tint(.green)
+                            .disabled(blocked && !approved)
+                        }
+                        Text("Only enable capabilities you trust. Optional website access and unsupported desktop APIs are not granted here. Changing an extension version requires a new review.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 DisclosureGroup("Compatibility & troubleshooting") {
                     ExtensionDiagnostics(manager: manager, entry: entry)
                 }

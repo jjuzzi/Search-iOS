@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import WebKit
 
 // One tab, one web view, kept alive for as long as the tab is. Switching is a
@@ -95,6 +96,9 @@ final class Tab: NSObject, ObservableObject, Identifiable {
     /// The name its picture is kept under between launches.
     let key: String
     let web: PageView
+    // Subscriptions installed by Browser belong to this tab's lifetime.
+    var browserSubscriptions = Set<AnyCancellable>()
+    private(set) var isClosed = false
 
     @Published private(set) var title = "" {
         didSet { if #available(iOS 18.4, *), title != oldValue { extensionChanged(.title) } }
@@ -545,7 +549,7 @@ final class Tab: NSObject, ObservableObject, Identifiable {
     /// keeps showing the page live, at its place on screen, whatever scale
     /// or offset it is given — the card that looked "re-laid out".)
     func snap(_ done: @escaping @MainActor (UIImage?) -> Void) {
-        guard !isBlank, web.window != nil, web.bounds.width > 0 else {
+        guard !isClosed, !isBlank, web.window != nil, web.bounds.width > 0 else {
             done(nil)
             return
         }
@@ -565,7 +569,7 @@ final class Tab: NSObject, ObservableObject, Identifiable {
                 let image = taken.flatMap { Tab.copy($0, fill: self?.unpainted ?? .systemBackground) }
                 // Not kept while the page is still coming in: a card of a
                 // blank page in the making says less than the old picture.
-                if let self, let image, self.web.isOpaque, !(self.loading && self.progress < 0.8) {
+                if let self, !self.isClosed, let image, self.web.isOpaque, !(self.loading && self.progress < 0.8) {
                     self.snapshot = image
                     if !self.isPrivate { Snapshots.write(image, for: self.key) }
                 }
@@ -630,6 +634,7 @@ final class Tab: NSObject, ObservableObject, Identifiable {
 
     /// The card's picture, as the page moving into it shows.
     func keep(_ image: UIImage) {
+        guard !isClosed else { return }
         snapshot = image
         if !isPrivate { Snapshots.write(image, for: key) }
     }
@@ -639,6 +644,9 @@ final class Tab: NSObject, ObservableObject, Identifiable {
     }
 
     func close() {
+        guard !isClosed else { return }
+        isClosed = true
+        browserSubscriptions.removeAll()
         Snapshots.remove(key)
         watch = []
         scrolled = nil
@@ -711,6 +719,10 @@ extension Tab: UIScrollViewDelegate {
 /// one per tab, gone when the tab is closed.
 enum Snapshots {
     private static let folder = Store.folder.appendingPathComponent("snapshots", isDirectory: true)
+    // One encoder at a time: fast tab switching should not launch an
+    // unbounded number of concurrent full-page JPEG encodes. Serial order also
+    // ensures a close/prune cannot be overtaken by an older queued write.
+    private static let disk = DispatchQueue(label: "Search.Snapshots", qos: .utility)
     private static func file(_ key: String) -> URL { folder.appendingPathComponent(key + ".jpg") }
 
     static func read(_ key: String) -> UIImage? {
@@ -742,7 +754,7 @@ enum Snapshots {
 
     static func write(_ image: UIImage, for key: String) {
         let file = file(key)
-        DispatchQueue.global(qos: .utility).async {
+        disk.async {
             guard let data = image.jpegData(compressionQuality: 0.7) else { return }
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try? data.write(to: file, options: .atomic)
@@ -751,13 +763,13 @@ enum Snapshots {
 
     static func remove(_ key: String) {
         let file = file(key)
-        DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: file) }
+        disk.async { try? FileManager.default.removeItem(at: file) }
     }
 
     /// Every picture whose tab is gone: left over from a launch that ended
     /// before it could clear up after itself.
     static func prune(keeping keys: Set<String>) {
-        DispatchQueue.global(qos: .utility).async {
+        disk.async {
             let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
             for file in files where !keys.contains(file.deletingPathExtension().lastPathComponent) {
                 try? FileManager.default.removeItem(at: file)
